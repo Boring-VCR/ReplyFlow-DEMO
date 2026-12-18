@@ -1,0 +1,481 @@
+{
+  "entities": {
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Server-signed subscription tier, one-time $299 onboarding status, cancellation audit fields, and HMAC entitlement proof for an authenticated owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["starter", "growth", "pro"]
+        },
+        "onboardingPaid": {
+          "type": "boolean"
+        },
+        "onboardingFeeCents": {
+          "type": "integer"
+        },
+        "monthlyPriceCents": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "canceled"]
+        },
+        "receiptId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 100
+        },
+        "entitlementToken": {
+          "type": ["string", "null"]
+        },
+        "tokenVersion": {
+          "type": "integer"
+        },
+        "billingName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "cardLast4": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$"
+        },
+        "activatedAtMs": {
+          "type": "number"
+        },
+        "canceledAtMs": {
+          "type": ["number", "null"]
+        },
+        "cancelReason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "tier",
+        "onboardingPaid",
+        "onboardingFeeCents",
+        "monthlyPriceCents",
+        "status",
+        "receiptId",
+        "entitlementToken",
+        "tokenVersion",
+        "billingName",
+        "cardLast4",
+        "activatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BusinessProfile": {
+      "title": "BusinessProfile",
+      "description": "Local service business profile, Front-Desk AI Brain, Google Business metadata, CRM onboarding, Twilio/10DLC provisioning, and Google Calendar booking config.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slotIndex": {
+          "type": "integer"
+        },
+        "industry": {
+          "type": "string",
+          "enum": ["auto", "roofing", "hvac", "medspa", "dental"]
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "personaName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ticketValue": {
+          "type": "number"
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "hoursLabel": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "autoResumeMinutes": {
+          "type": "integer"
+        },
+        "openSlotsSample": {
+          "type": "array"
+        },
+        "quickPrompts": {
+          "type": "array"
+        },
+        "brain": {
+          "type": "object"
+        },
+        "googlePlace": {
+          "type": "object"
+        },
+        "crmConfig": {
+          "type": "object"
+        },
+        "twilioConfig": {
+          "type": "object"
+        },
+        "calendarConfig": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "slotIndex",
+        "industry",
+        "businessName",
+        "personaName",
+        "ticketValue",
+        "address",
+        "phone",
+        "website",
+        "hoursLabel",
+        "autoResumeMinutes",
+        "openSlotsSample",
+        "quickPrompts",
+        "brain",
+        "crmConfig",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Missed-call recovery or SMS concierge thread belonging to an onboarded business.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "channel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "silent_drip_1",
+            "silent_drip_2",
+            "silent_drip_3",
+            "callback_needed",
+            "quote_revival",
+            "secured",
+            "engaged"
+          ]
+        },
+        "stageLabel": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "secured": {
+          "type": "boolean"
+        },
+        "hotLead": {
+          "type": "boolean"
+        },
+        "nonSmsLine": {
+          "type": "boolean"
+        },
+        "optedOut": {
+          "type": "boolean"
+        },
+        "humanLocked": {
+          "type": "boolean"
+        },
+        "lastActor": {
+          "type": "string",
+          "enum": ["bot", "staff", "customer"]
+        },
+        "handoffNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "lastCallAt": {
+          "type": "number"
+        },
+        "missedCount": {
+          "type": "integer"
+        },
+        "messages": {
+          "type": "array"
+        },
+        "lastCrmSyncStatus": {
+          "type": "string",
+          "enum": ["synced", "failed", "pending"]
+        },
+        "lastCrmSyncAt": {
+          "type": "number"
+        },
+        "lastCrmSyncProvider": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "calendarEventId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "calendarEventUrl": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "businessId",
+        "name",
+        "phone",
+        "channel",
+        "stage",
+        "stageLabel",
+        "summary",
+        "secured",
+        "hotLead",
+        "nonSmsLine",
+        "optedOut",
+        "humanLocked",
+        "lastActor",
+        "handoffNote",
+        "missedCount",
+        "messages",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CrmSyncLog": {
+      "title": "CrmSyncLog",
+      "description": "Immutable delivery audit entry for CRM onboarding connection tests and lead sync events.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "webhook_zapier",
+            "tekmetric",
+            "shopmonkey",
+            "jobber",
+            "acculynx",
+            "hubspot",
+            "gohighlevel"
+          ]
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["connection_test", "missed_call", "escalation", "slot_secured", "manual_push"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success", "error"]
+        },
+        "httpStatus": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "isTest": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "businessId",
+        "leadId",
+        "provider",
+        "eventType",
+        "status",
+        "httpStatus",
+        "message",
+        "isTest",
+        "createdAt"
+      ]
+    },
+    "AdminAnalyticsRecord": {
+      "title": "AdminAnalyticsRecord",
+      "description": "Seeded mock subscription and cancellation record restricted strictly to the verified admin owner for KPI reporting.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "industry": {
+          "type": "string",
+          "enum": ["auto", "roofing", "hvac", "medspa", "dental"]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["starter", "growth", "pro"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "canceled"]
+        },
+        "monthlyPriceCents": {
+          "type": "integer"
+        },
+        "onboardingFeeCents": {
+          "type": "integer"
+        },
+        "startedAtMs": {
+          "type": "number"
+        },
+        "canceledAtMs": {
+          "type": ["number", "null"]
+        },
+        "cancelReason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "isMockSeed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "businessName",
+        "ownerEmail",
+        "industry",
+        "tier",
+        "status",
+        "monthlyPriceCents",
+        "onboardingFeeCents",
+        "startedAtMs",
+        "canceledAtMs",
+        "cancelReason",
+        "isMockSeed"
+      ]
+    }
+  },
+  "firestore": {
+    "/subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Verified owner subscription tier, $299 onboarding status, cancellation state, and server-signed entitlement proof."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessProfile" },
+      "description": "Onboarded local service business configurations, Google Business details, CRM, Twilio/10DLC, and Calendar sync settings owned by a verified account."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Missed-call and SMS concierge lead threads linked to a parent BusinessProfile."
+    },
+    "/crmSyncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CrmSyncLog" },
+      "description": "Immutable CRM webhook and API delivery logs linked to a parent BusinessProfile."
+    },
+    "/adminAnalyticsRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AdminAnalyticsRecord" },
+      "description": "Admin-only 50-record subscription and cancellation KPI dataset."
+    }
+  }
+}

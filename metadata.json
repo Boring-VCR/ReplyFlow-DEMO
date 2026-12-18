@@ -1,0 +1,6 @@
+{
+  "name": "ReplyFlow",
+  "description": "Missed-call recovery, silent-lead SMS drips, dormant quote revival, and AI front-desk agent for local service businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

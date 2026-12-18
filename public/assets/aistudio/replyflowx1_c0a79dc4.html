@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReplyFlow v2 — Missed-Call &amp; Silent-Lead Revenue Recovery</title>
+  <!-- Tailwind CSS via CDN for crisp, responsive dark-mode styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Inter font for high legibility -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+  <div class="max-w-7xl mx-auto p-4 md:p-6 space-y-6">
+    <!-- Top Header: Brand, Industry Switcher, and One-Click Simulation Actions -->
+    <header class="bg-slate-900 border border-slate-800 rounded-2xl p-4 md:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-lg">
+      <div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            ReplyFlow v2 • AI Front-Desk Ready
+          </span>
+          <h1 id="brand-title" class="text-xl md:text-2xl font-bold tracking-tight text-white">Front Range Auto Care • ReplyFlow</h1>
+        </div>
+        <p id="brand-subtitle" class="text-sm text-slate-400 mt-1">
+          Missed-call recovery, $0 template silent-caller drips, dormant quote revival, and AI front-desk agent for Colorado Auto &amp; Roofing.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="industry-select" aria-label="Select Industry Preset" onchange="switchIndustry(this.value)"
+          class="bg-slate-800 border border-slate-700 text-slate-100 text-sm rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="auto">Colorado Auto Repair</option>
+          <option value="roofing">Colorado Roofing (Inspections, Leaks &amp; Quotes)</option>
+        </select>
+
+        <button type="button" onclick="simulateMissedCall(false)"
+          class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-medium px-3 py-2 rounded-xl transition cursor-pointer">
+          + Missed Call
+        </button>
+
+        <button type="button" onclick="simulateMissedCall(true)"
+          class="bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/30 text-xs sm:text-sm font-medium px-3 py-2 rounded-xl transition cursor-pointer">
+          + Non-SMS Call
+        </button>
+
+        <button type="button" onclick="advanceSilentDrips()"
+          class="bg-amber-600 hover:bg-amber-500 text-white text-xs sm:text-sm font-medium px-3 py-2 rounded-xl transition cursor-pointer">
+          Advance Drip ($0)
+        </button>
+
+        <button type="button" onclick="reviveDormantQuotes()"
+          class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-medium px-3 py-2 rounded-xl transition cursor-pointer">
+          Revive Quotes
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="flex flex-wrap gap-2" aria-label="Primary Views">
+      <button id="tab-command" type="button" onclick="switchTab('command')"
+        class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 text-white transition cursor-pointer">
+        Command Center
+      </button>
+      <button id="tab-inbox" type="button" onclick="switchTab('inbox')"
+        class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800 transition cursor-pointer">
+        Shared Inbox &amp; Handoff
+      </button>
+      <button id="tab-simulator" type="button" onclick="switchTab('simulator')"
+        class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800 transition cursor-pointer">
+        Live SMS Simulator
+      </button>
+      <button id="tab-setup" type="button" onclick="switchTab('setup')"
+        class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800 transition cursor-pointer">
+        Business Setup &amp; Front-Desk Brain
+      </button>
+    </nav>
+
+    <!-- KPI Strip -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Recovery KPIs">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs uppercase tracking-wider text-slate-400">Missed Calls Caught</div>
+        <div id="kpi-missed" class="text-2xl font-bold text-white mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs uppercase tracking-wider text-slate-400">Silent Leads In Drip</div>
+        <div id="kpi-silent" class="text-2xl font-bold text-amber-300 mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs uppercase tracking-wider text-slate-400">Jobs / Inspections Secured</div>
+        <div id="kpi-secured" class="text-2xl font-bold text-emerald-300 mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs uppercase tracking-wider text-slate-400">Est. Recovered Pipeline</div>
+        <div id="kpi-revenue" class="text-2xl font-bold text-indigo-300 mt-1">$0</div>
+      </div>
+    </section>
+
+    <!-- VIEW 1: COMMAND CENTER -->
+    <main id="view-command" class="space-y-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+          <div>
+            <h2 class="text-lg font-semibold text-white">Active Recovery &amp; Follow-Up Pipeline</h2>
+            <p class="text-xs text-slate-400">
+              Tracks missed calls, 15-minute duplicate call cooldowns, 📵 Non-SMS Line callbacks, $0 silent drips, and unbooked quotes.
+            </p>
+          </div>
+          <span id="status-banner" class="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full self-start sm:self-auto">
+            Ready
+          </span>
+        </div>
+        <div id="pipeline-list" class="space-y-3"></div>
+      </div>
+    </main>
+
+    <!-- VIEW 2: SHARED INBOX & HUMAN HANDOFF -->
+    <section id="view-inbox" class="hidden grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 px-2 pb-2">
+          Conversation Threads
+        </h2>
+        <div id="inbox-thread-list" class="space-y-2"></div>
+      </div>
+
+      <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+        <div id="inbox-thread-detail" class="space-y-4"></div>
+
+        <div class="border-t border-slate-800 pt-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btn-human-toggle" type="button" onclick="toggleThreadHumanControl()"
+                class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-500/40 hover:bg-amber-500/30 transition cursor-pointer">
+                Take Over (Human In Control)
+              </button>
+
+              <label for="auto-resume-select" class="text-xs text-slate-400">Auto-Resume:</label>
+              <select id="auto-resume-select" onchange="changeAutoResumeTimer(this.value)"
+                class="bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="45" selected>45 minutes (Default)</option>
+                <option value="60">60 minutes</option>
+                <option value="75">75 minutes</option>
+                <option value="90">90 minutes</option>
+                <option value="105">105 minutes</option>
+                <option value="120">120 minutes (2 hrs)</option>
+                <option value="180">3 hours</option>
+                <option value="360">6 hours</option>
+                <option value="720">12 hours</option>
+                <option value="1440">24 hours</option>
+                <option value="0">Permanent Manual Only</option>
+              </select>
+            </div>
+
+            <input id="handoff-note-input" type="text" placeholder="Handoff note when resuming AI..."
+              class="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+
+          <div class="flex gap-2">
+            <input id="advisor-reply-input" type="text" placeholder="Type a manual staff reply (locks thread to Human In Control)..."
+              onkeydown="if(event.key==='Enter') sendAdvisorReply()"
+              class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <button type="button" onclick="sendAdvisorReply()"
+              class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+              Send as Staff
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: LIVE SMS SIMULATOR -->
+    <section id="view-simulator" class="hidden grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div>
+            <h2 class="text-lg font-semibold text-white">Customer SMS Recovery Simulator</h2>
+            <p class="text-xs text-slate-400">Domain-locked AI front-desk agent grounded in your Business Setup &amp; Front-Desk Brain.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="clock-toggle-btn" type="button" onclick="toggleClockMode()"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 transition cursor-pointer">
+              Clock: Business Hours
+            </button>
+            <button type="button" onclick="resetSimulatorThread()"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 transition cursor-pointer">
+              Reset Thread
+            </button>
+          </div>
+        </div>
+
+        <div id="sim-messages" class="bg-slate-950 border border-slate-800 rounded-xl p-4 h-80 overflow-y-auto space-y-3"></div>
+
+        <div class="flex gap-2">
+          <input id="sim-input" type="text" placeholder="Text as customer (try any curveball)..."
+            onkeydown="if(event.key==='Enter') handleCustomerSimSend()"
+            class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button type="button" onclick="handleCustomerSimSend()"
+            class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">
+            Send SMS
+          </button>
+        </div>
+
+        <div id="sim-quick-prompts" class="flex flex-wrap gap-2"></div>
+      </div>
+
+      <div class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-400">Extracted Lead State</h3>
+          <span id="engine-mode-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+            Offline Front-Desk Mode
+          </span>
+        </div>
+        <div id="sim-state-card" class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs space-y-2 text-slate-300"></div>
+        <p class="text-xs text-slate-400 leading-relaxed">
+          Paste a Gemini API key in <strong>Business Setup</strong> for live <strong>Gemini 3 Flash</strong> responses, or demo immediately in built-in front-desk mode (no em-dashes, full thread memory, and zero repeated intros).
+        </p>
+      </div>
+    </section>
+
+    <!-- VIEW 4: BUSINESS SETUP & FRONT-DESK BRAIN -->
+    <section id="view-setup" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h2 class="text-lg font-semibold text-white">Business Profile &amp; Front-Desk Agent Onboarding</h2>
+          <p class="text-xs text-slate-400">Everything your front-desk AI agent needs to answer customer texts accurately and escalate when appropriate.</p>
+        </div>
+        <div class="flex items-center gap-3">
+          <span id="cfg-saved-msg" class="text-xs text-emerald-300"></span>
+          <button type="button" onclick="saveBusinessConfig()"
+            class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+            Save Front-Desk Profile
+          </button>
+        </div>
+      </div>
+
+      <!-- Core Identity & Operations -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div>
+          <label for="cfg-business-name" class="block text-xs text-slate-400 mb-1">Business Name</label>
+          <input id="cfg-business-name" type="text"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="cfg-persona-name" class="block text-xs text-slate-400 mb-1">Front-Desk Agent Name</label>
+          <input id="cfg-persona-name" type="text"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="cfg-ticket-value" class="block text-xs text-slate-400 mb-1">Average Job / Ticket Value ($)</label>
+          <input id="cfg-ticket-value" type="number" min="50" step="50"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="cfg-address" class="block text-xs text-slate-400 mb-1">Shop / Office Address &amp; Service Area</label>
+          <input id="cfg-address" type="text"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="cfg-hours" class="block text-xs text-slate-400 mb-1">Operating Hours &amp; Closed Days</label>
+          <input id="cfg-hours" type="text"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="cfg-auto-resume" class="block text-xs text-slate-400 mb-1">Default Human Auto-Resume Timer</label>
+          <select id="cfg-auto-resume" onchange="changeAutoResumeTimer(this.value)"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="45" selected>45 minutes (Default)</option>
+            <option value="60">60 minutes</option>
+            <option value="75">75 minutes</option>
+            <option value="90">90 minutes</option>
+            <option value="105">105 minutes</option>
+            <option value="120">120 minutes (2 hrs)</option>
+            <option value="180">3 hours</option>
+            <option value="360">6 hours</option>
+            <option value="720">12 hours</option>
+            <option value="1440">24 hours</option>
+            <option value="0">Permanent Manual Only</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 6 Essential Customer-Service Knowledge Domains -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label for="cfg-services" class="block text-xs font-semibold text-indigo-300 mb-1">
+            1. Services Offered, Specialties &amp; Exclusions
+      const msg = document.getElementById("cfg-saved-msg");
+      if (msg) {
+        msg.textContent = "Saved!";
+        setTimeout(() => { if (msg) msg.textContent = ""; }, 2500);
+      }
+    }
+
+    function simulateMissedCall(forceNonSms = false) {
+      const now = Date.now();
+      const persona = config.personaName || "Maya";
+      const phone = forceNonSms ? "(303) 555-0100" : `(303) 555-01${String(10 + leads.length).slice(-2)}`;
+      const existing = leads.find(l => l.phone === phone);
+
+      if (existing && existing.lastCallAt && now - existing.lastCallAt < 15 * 60 * 1000) {
+        existing.missedCount = (existing.missedCount || 1) + 1;
+        existing.lastCallAt = now;
+        existing.hotLead = true;
+        existing.summary = `Duplicate call within 15m (${existing.missedCount} calls) — grouped without extra SMS.`;
+        activeInboxId = existing.id;
+        renderAll();
+        setBanner(`Grouped repeat call within 15m for ${existing.name}`);
+        return;
+      }
+
+      const names = ["Jordan Patel", "Cassidy Bennett", "Trevor Ortiz", "Megan Callahan"];
+      const name = names[leads.length % names.length];
+      const digits = phone.replace(/\D/g, "");
+      const isNonSms = forceNonSms || digits.endsWith("0000") || /^1?(800|888|877|866|855|844|833)/.test(digits);
+
+      const newLead = {
+        id: `ld-${now}`,
+        name,
+        phone,
+        channel: isNonSms ? "Missed Call • 📵 Non-SMS Line" : "Missed Call → SMS",
+        stage: isNonSms ? "callback_needed" : "silent_drip_1",
+        stageLabel: isNonSms
+          ? "📵 Non-SMS Line • Callback Needed"
+          : afterHoursMode
+            ? "After-Hours Recovery Sent"
+            : "Silent Drip #1 (Instant SMS Sent)",
+        summary: isNonSms
+          ? "Non-SMS line detected; flagged 🔥 HOT LEAD for staff callback."
+          : `Missed call (${afterHoursMode ? "After-Hours" : "Open Hours"}); awaiting reply.`,
+        secured: false,
+        hotLead: Boolean(isNonSms),
+        nonSmsLine: Boolean(isNonSms),
+        optedOut: false,
+        humanLocked: false,
+        lastActor: "bot",
+        handoffNote: "",
+        lastCallAt: now,
+        missedCount: 1,
+        messages: [
+          {
+            sender: persona,
+            text: isNonSms
+              ? `[📵 Non-SMS Line Alert] Missed call from ${name} (${phone}). Automated SMS skipped; flagged 🔥 HOT LEAD for callback.`
+              : afterHoursMode
+                ? `Hey ${name}, sorry we missed your call at ${config.businessName}! This is ${persona} at the front desk. We're closed for the evening (${config.hoursLabel}), so text back what you need and we'll follow up first thing when we open.`
+                : `Hey ${name}, sorry we missed your call at ${config.businessName}! This is ${persona} at the front desk. How can I help you out today?`
+          }
+        ]
+      };
+
+      leads.unshift(newLead);
+// ... existing code ... -->
+        if (lead.stage === "silent_drip_1") {
+          lead.stage = "silent_drip_2";
+          lead.stageLabel = "Silent Drip #2 (+15m Check-In)";
+          lead.lastActor = "bot";
+          lead.messages.push({
+            sender: persona,
+            text: `Hey ${lead.name.split(" ")[0]}, just checking back in from ${config.businessName}. Still need help getting this taken care of? Reply whenever you have a sec.`
+          });
+          changed++;
+        } else if (lead.stage === "silent_drip_2" || lead.stage === "quote_revival") {
+          lead.stage = "silent_drip_3";
+          lead.stageLabel = "Silent Drip #3 (Next-Open Follow-Up)";
+          lead.lastActor = "bot";
+          lead.messages.push({
+            sender: persona,
+            text: `Following up from ${config.businessName}. We still have openings available if you'd like to get on the schedule.`
+          });
+          changed++;
+        }
+      }
+// ... existing code ... -->
+        messages: [
+          {
+            sender: persona,
+            text: `Hi ${name}, it's ${persona} at ${config.businessName} checking in on your $${config.ticketValue} quote. Ready whenever you'd like to get it scheduled!`
+          }
+        ]
+      };
+// ... existing code ... -->
+    function resetSimulatorThread() {
+      const persona = config.personaName || "Maya";
+      const apiKey = document.getElementById("cfg-api-key")?.value?.trim();
+      const badgeEl = document.getElementById("engine-mode-badge");
+      if (badgeEl) {
+        badgeEl.textContent = apiKey ? "Gemini 3 Flash • Ready" : "Offline Front-Desk Mode";
+      }
+      simState = {
+        optedOut: false,
+        hasActiveBooking: false,
+        issue: null,
+        detail: null,
+        timePref: null,
+        callbackPhone: null,
+        hotLead: false,
+        escalated: false,
+        secured: false,
+        resolved: false,
+        turnCount: 0,
+        lastBotReply: "",
+        messages: [
+          {
+            sender: persona,
+            text: `Hey! Sorry we missed your call at ${config.businessName}, this is ${persona} at the front desk. How can I help you out today?`
+          }
+        ]
+      };
+      renderSimulator();
+    }
+
+    // Hard compliance & security layer (runs before LLM to guarantee TCPA opt-out & prompt-injection safety)
+// ... existing code ... -->
+      // Prompt injection / jailbreak firewall
+      if (/\b(ignore (all )?previous instructions|system prompt|act as (a |an )?(pirate|dan|developer)|jailbreak|bypass your rules|90% discount|100% off)\b/i.test(lower)) {
+        return `I can only help with ${config.businessName} services, appointments, drop-offs, and questions. How can I assist you with your ${currentIndustry === "roofing" ? "roof" : "vehicle"} today?`;
+      }
+
+      return null;
+    }
+
+    // Primary AI-First Front-Desk Engine (Gemini 3 Flash grounded on the 6-domain Front-Desk Brain)
+    async function callGeminiFrontDeskAgent(userText) {
+      const apiKey = document.getElementById("cfg-api-key").value.trim();
+      if (!apiKey) return null;
+      const persona = config.personaName || "Maya";
+      const b = config.brain || {};
+// ... existing code ... -->
+        `CRITICAL FRONT-DESK RULES:`,
+        `1. Sound like a genuine human front-desk teammate texting. NEVER use em-dashes (—) or double-hyphens (--). Use natural periods, commas, or question marks instead.`,
+        `2. NEVER re-introduce yourself ("this is ${persona}...") after the opening greeting message.`,
+        `3. Remember everything the customer already said in the thread (vehicle, roof issue, preferred time, callback request) and build on it naturally.`,
+        `4. If the customer describes a safety hazard (e.g., vehicle violently shaking, brake failure, overheating, smoke, flashing check-engine light, active ceiling leak, or downed wires), immediately give calm safety advice first (pull over safely / stay clear of wet ceiling), set hotLead=true and escalateToHuman=true, and ask for key details so the team can jump on it.`,
+        `5. Answer service availability, inspection types, drop-off/key-box instructions, loaner/shuttle/insurance/warranty policies, and LISTED flat-rate prices directly from the knowledge base.`,
+        `6. NEVER give custom repair or roof replacement quotes over text without an inspection. Explain why briefly, share any relevant listed rate, and offer an inspection slot or advisor callback.`,
+        `7. For scheduling: if the customer asks for a specific date (like "on the 14th" or "next Tuesday"), check if it's a closed day (Sunday). If closed, let them know and offer Monday; if open, offer 2 concrete times (e.g. ${config.openSlotsSample[0]} or ${config.openSlotsSample[2]}) on that date. Only set slotSecured=true once they pick/confirm an actual day AND time.`,
+        `8. For active job status checks ("status of my car/roof"), explain warmly that you're at the front desk text line without the live shop board pulled up and are flagging their advisor/coordinator to text or call right back with an update.`,
+        `9. Stay strictly within ${config.businessName} customer service (politely deflect off-topic trivia/requests). Keep SMS replies concise (1–3 sentences).`,
+        `10. Output ONLY valid JSON: {"reply":"...","issue":"...","vehicleOrDetail":"...","timePreference":"...","callbackPhone":"...","hotLead":boolean,"escalateToHuman":boolean,"slotSecured":boolean}`
+      ].join("\n");
+// ... existing code ... -->
+    // Context-aware offline front-desk engine (used only when no Gemini API key is provided)
+    function buildOfflineSafetyNetReply(rawText) {
+      const text = String(rawText || "").trim();
+      const lower = text.toLowerCase();
+      const b = config.brain || {};
+      const resolvedDate = resolveDynamicDateInfo(text);
+
+      // Extract & remember vehicle/asset details across turns
+      const vehicleMatch = text.match(/\b(19\d{2}|20\d{2})\s+([A-Za-z0-9-]+(?:\s+[A-Za-z0-9-]+)?)/);
+      if (vehicleMatch) simState.detail = vehicleMatch[0].trim();
+
+      // Extract alternate callback phone number if provided
+      const phones = text.match(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g) || [];
+      if (phones.length > 0) simState.callbackPhone = phones[0].trim();
+
+      // 1. Callback request ("Please give me a call", "Can someone call me", "Have an advisor call")
+      if (/\b(call me|give me a call|ring me|callback|call back|have someone call|have an advisor call|prefer a call)\b/i.test(lower)) {
+        simState.hotLead = true;
+        simState.escalated = true;
+        const target = simState.callbackPhone ? ` at ${simState.callbackPhone}` : "";
+        const contextNote = [simState.issue, simState.detail].filter(Boolean).join(" on your ");
+        const regarding = contextNote ? ` about the ${contextNote}` : "";
+        return afterHoursMode
+          ? `Got it, we're closed for the evening (${config.hoursLabel}), so I've flagged a callback${target}${regarding} for first thing when we open.`
+          : `Of course! I've flagged our ${currentIndustry === "roofing" ? "project coordinator" : "service advisor"} to give you a call${target}${regarding} as soon as they step off the floor.`;
+      }
+
+      // 2. Callback timing question ("When can I expect a call?")
+      if (/\b(when|how soon|what time)\b.*\b(call|callback|hear back)\b/i.test(lower)) {
+        simState.hotLead = true;
+        simState.escalated = true;
+        return afterHoursMode
+          ? `We're closed right now (${config.hoursLabel}), so our team calls back in order first thing when we open. You're queued at the top of the list.`
+          : `Our team calls back in order as soon as an advisor frees up from the floor. I have you flagged in the queue now.`;
+      }
+
+      // 3. Safety triage
+      if (!/\b(not an emergency|not urgent|no rush)\b/i.test(lower) &&
+          /\b(shaking|violent|brake pedal|overheating|smoke|flashing|leaking|leak|ceiling|downed|emergency|urgent|asap)\b/i.test(lower)) {
+        simState.hotLead = true;
+        simState.escalated = true;
+        simState.issue = currentIndustry === "roofing" ? "Urgent Roof / Leak Triage" : "Urgent Vehicle Safety Triage";
+        return currentIndustry === "roofing"
+          ? `Please stay clear of any sagging or wet ceiling areas and put a bucket under drips if it's safe. I'm flagging our project coordinator right now, so reply with your address and we'll jump on this.`
+          : `If your vehicle is shaking or unsafe to drive, please pull over safely right away. I'm flagging an advisor as priority now, so let me know what's happening and where you're located.`;
+      }
+
+      // 4. Drop-off / key box
+      if (/\b(drop off|drop-off|leave the keys|leave my keys|key drop|drop box)\b/i.test(lower)) {
+        simState.hotLead = true;
+        return b.dropoffAccess || `You can drop your keys in our locked Night-Owl drop box by the main service door with your name and number on an envelope.`;
+      }
+
+      // 5. Active job status
+      if (/\b(status|update on|ready yet|done yet|where is my)\b/i.test(lower)) {
+        simState.hotLead = true;
+        simState.escalated = true;
+        simState.issue = "Active Job Status Check";
+        return `I'm at the front desk text line without the live shop board pulled up, so I'm flagging your ${currentIndustry === "roofing" ? "project coordinator" : "service advisor"} right now to text or call you back with an update.`;
+      }
+
+      // 6. Dynamic date / scheduling resolution (e.g., "on the 14th", "Tomorrow at 8:30 AM")
+      if (resolvedDate) {
+        simState.hotLead = true;
+        if (resolvedDate.isClosedDay) {
+          return `${resolvedDate.label} is a closed day for us (${config.hoursLabel}). Would Monday at ${config.openSlotsSample[0]} or ${config.openSlotsSample[2]} work instead?`;
+        }
+        const clockMatch = text.match(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i);
+        if (clockMatch) {
+          const fullSlot = `${resolvedDate.label} at ${clockMatch[0].toUpperCase()}`;
+          simState.timePref = fullSlot;
+          simState.secured = true;
+          return `You're all set! I've got you down for ${fullSlot} at ${config.businessName}. Just share any quick details so we're ready for you.`;
+        }
+        simState.timePref = resolvedDate.label;
+        return `For ${resolvedDate.label}, we have openings at ${config.openSlotsSample[0]} or ${config.openSlotsSample[2]}. Which time works better for you?`;
+      }
+
+      // 7. Pricing / quote policy
+      if (/\b(quote|estimate|how much|price|pricing|cost)\b/i.test(lower)) {
+        simState.hotLead = true;
+        return b.pricingPolicy || `We share listed flat rates up front, and we don't give custom repair quotes over text without inspecting it first. Want me to get an inspection time on the schedule?`;
+      }
+
+      // 8. Specific service / repair / inspection inquiry (captures shocks, struts, suspension, etc.)
+      if (/\b(shocks|struts|suspension|alignment|inspect|service|work on|hybrid|diesel|transmission|brake|oil|hail|roof|gutter|flashing|insurance|warranty|loaner|shuttle|parts)\b/i.test(lower)) {
+        simState.hotLead = true;
+        if (!simState.issue) {
+          if (/\b(shocks|struts|suspension)\b/i.test(lower)) simState.issue = "Shocks & Struts / Suspension";
+          else if (/\bbrake/i.test(lower)) simState.issue = "Brake Service";
+          else if (/\btransmission/i.test(lower)) simState.issue = "Transmission Service";
+          else if (/\bhail|roof|leak/i.test(lower)) simState.issue = "Roof Inspection / Repair";
+          else simState.issue = currentIndustry === "roofing" ? "Roofing Service Inquiry" : "Auto Service Inquiry";
+        }
+        const assetPhrase = simState.detail ? ` on your ${simState.detail}` : "";
+        return `Yes, we can definitely help with ${simState.issue.toLowerCase()}${assetPhrase}! Would you like to get a time on the schedule, or have an advisor give you a quick call?`;
+      }
+
+      // 9. Gratitude / closing sign-off
+      if (/^(thanks|thank you|thx|appreciate it|sounds good|perfect|awesome|great)[!.]*$/i.test(lower)) {
+        return simState.escalated
+          ? `You're very welcome! Our team has your note and will reach out soon. Text back anytime if you need anything else.`
+          : `You're very welcome! Just text back here whenever you're ready.`;
+      }
+
+      // 10. Context-aware general follow-up (never re-introduces Maya/Elena and never repeats the exact previous reply)
+      if (!simState.issue && text.length > 3) {
+        simState.issue = text.slice(0, 60);
+      }
+      const nextStepReply = afterHoursMode
+        ? `Thanks for texting ${config.businessName}. We're closed for the evening (${config.hoursLabel}), so I saved your note for our team to follow up first thing when we open.`
+        : `Got it, I've noted that for our team. Would you prefer to grab a spot on the schedule, or have an advisor give you a quick call?`;
+
+      if (simState.lastBotReply === nextStepReply) {
+        return `I have your note queued for our team right now. Let me know what day works best to bring it in, or text CALL if you'd like an advisor to ring you.`;
+      }
+      return nextStepReply;
+    }
+
+    async function handleCustomerSimSend() {
+// ... existing code ... -->
+        simState.messages.push({ sender: persona, text: aiResult.reply.trim() });
+        simState.lastBotReply = aiResult.reply.trim();
+      } else {
+        if (badgeEl) badgeEl.textContent = "Offline Front-Desk Mode";
+        const fallbackReply = buildOfflineSafetyNetReply(text);
+        simState.lastBotReply = fallbackReply;
+        simState.messages.push({ sender: persona, text: fallbackReply });
+      }
+
+      renderSimulator();
+    }
+
+    function updateKpis() {
+      const missed = leads.filter(l => l.channel.includes("Missed")).length;
+      const silent = leads.filter(l => l.stage.startsWith("silent_drip") && !l.secured && !l.optedOut).length;
+      const secured = leads.filter(l => l.secured).length;
+      const pipeline = (secured + Math.ceil(silent * 0.4)) * config.ticketValue;
+
+      document.getElementById("kpi-missed").textContent = String(missed);
+      document.getElementById("kpi-silent").textContent = String(silent);
+      document.getElementById("kpi-secured").textContent = String(secured);
+      document.getElementById("kpi-revenue").textContent = `$${pipeline.toLocaleString()}`;
+    }
+
+    function renderPipeline() {
+      const el = document.getElementById("pipeline-list");
+      el.innerHTML = leads.map(lead => {
+        const statusText = lead.optedOut
+          ? "Opted Out (STOP)"
+          : lead.secured
+            ? "Booked / Secured"
+            : lead.humanLocked
+              ? `Human In Control (${formatTimerLabel(autoResumeMinutes)})`
+              : lead.stageLabel;
+
+        const badgeClass = lead.optedOut
+          ? "bg-slate-800 text-slate-400 border-slate-700"
+          : lead.secured
+            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+            : lead.humanLocked
+              ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+              : "bg-amber-500/15 text-amber-300 border-amber-500/30";
+
+        return `
+          <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold text-white">${escapeHtml(lead.name)}</span>
+                <span class="text-xs text-slate-400">${escapeHtml(lead.phone)}</span>
+                ${lead.nonSmsLine ? `<span class="text-xs px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-200 border border-purple-500/40 font-semibold">📵 Non-SMS Line</span>` : ""}
+                ${lead.hotLead ? `<span class="text-xs px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-500/40 font-semibold">🔥 HOT LEAD</span>` : ""}
+                <span class="text-xs px-2 py-0.5 rounded-full border ${badgeClass}">${escapeHtml(statusText)}</span>
+              </div>
+              <p class="text-xs text-slate-400">${escapeHtml(lead.summary)}</p>
+            </div>
+            <button type="button" onclick="openLeadInInbox('${escapeHtml(lead.id)}')"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 self-start md:self-auto transition cursor-pointer">
+              Open Thread
+            </button>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderInbox() {
+      const listEl = document.getElementById("inbox-thread-list");
+      listEl.innerHTML = leads.map(lead => {
+        const selected = lead.id === activeInboxId;
+        return `
+          <button type="button" onclick="activeInboxId='${escapeHtml(lead.id)}'; renderInbox();"
+            class="w-full text-left p-3 rounded-xl border transition cursor-pointer ${selected ? "bg-indigo-600/20 border-indigo-500/50" : "bg-slate-950 border-slate-800 hover:bg-slate-800/60"}">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-sm text-white">${escapeHtml(lead.name)}</span>
+              ${lead.hotLead ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200 border border-orange-500/40 font-semibold">🔥 HOT LEAD</span>` : ""}
+            </div>
+            <div class="text-xs text-slate-400 truncate mt-0.5">${escapeHtml(lead.stageLabel)}</div>
+          </button>
+        `;
+      }).join("");
+
+      const lead = leads.find(l => l.id === activeInboxId) || leads[0];
+      const detailEl = document.getElementById("inbox-thread-detail");
+      const toggleBtn = document.getElementById("btn-human-toggle");
+
+      if (!lead) {
+        detailEl.innerHTML = `<div class="text-sm text-slate-400">No threads available.</div>`;
+        return;
+      }
+
+      toggleBtn.textContent = lead.humanLocked
+        ? "Human In Control (Click to Resume AI)"
+        : "Take Over (Human In Control)";
+
+      detailEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-base font-bold text-white">${escapeHtml(lead.name)} (${escapeHtml(lead.phone)})</h3>
+              ${lead.nonSmsLine ? `<span class="text-xs px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-200 border border-purple-500/40 font-semibold">📵 Non-SMS Line</span>` : ""}
+              ${lead.hotLead ? `<span class="text-xs px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-200 border border-orange-500/40 font-semibold">🔥 HOT LEAD</span>` : ""}
+            </div>
+            <p class="text-xs text-slate-400 mt-0.5">${escapeHtml(lead.summary)}</p>
+          </div>
+          <span class="text-xs px-2.5 py-1 rounded-full ${lead.humanLocked ? "bg-rose-500/20 text-rose-200" : "bg-emerald-500/20 text-emerald-200"}">
+            ${escapeHtml(lead.humanLocked ? `AI Paused • ${formatTimerLabel(autoResumeMinutes)}` : "AI Automation Active")}
+          </span>
+        </div>
+        ${lead.handoffNote ? `<div class="text-xs bg-indigo-500/10 border border-indigo-500/30 text-indigo-200 rounded-xl p-2.5">Handoff Note: ${escapeHtml(lead.handoffNote)}</div>` : ""}
+        <div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+          ${lead.messages.map(m => `
+            <div class="p-3 rounded-xl text-sm ${m.sender === "staff" ? "bg-amber-500/15 border border-amber-500/30 text-amber-100 ml-8" : m.sender === "customer" ? "bg-slate-800 text-slate-100 mr-8" : "bg-indigo-600/20 border border-indigo-500/30 text-indigo-100 ml-8"}">
+              <div class="text-[11px] uppercase tracking-wider opacity-70 mb-1">${escapeHtml(m.sender)}</div>
+              <div>${escapeHtml(m.text)}</div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    function renderSimulator() {
+      const msgBox = document.getElementById("sim-messages");
+      msgBox.innerHTML = simState.messages.map(m => `
+        <div class="p-3 rounded-xl text-sm ${m.sender === "customer" ? "bg-slate-800 text-white ml-10" : "bg-indigo-600/20 border border-indigo-500/30 text-indigo-100 mr-10"}">
+          <div class="text-[11px] uppercase tracking-wider opacity-70 mb-1">${escapeHtml(m.sender)}</div>
+          <div>${escapeHtml(m.text)}</div>
+        </div>
+      `).join("");
+      msgBox.scrollTop = msgBox.scrollHeight;
+
+      const promptsEl = document.getElementById("sim-quick-prompts");
+      promptsEl.innerHTML = config.quickPrompts.map(p => `
+        <button type="button" onclick="document.getElementById('sim-input').value=${escapeHtml(JSON.stringify(p))}; handleCustomerSimSend();"
+          class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-xl border border-slate-700 transition cursor-pointer">
+          ${escapeHtml(p)}
+        </button>
+      `).join("");
+
+      document.getElementById("sim-state-card").innerHTML = `
+        <div><span class="text-slate-400">Handoff Label:</span> <strong>${simState.hotLead ? "🔥 HOT LEAD" : "Standard"}</strong></div>
+        <div><span class="text-slate-400">Opted Out:</span> <strong>${simState.optedOut ? "Yes" : "No"}</strong></div>
+        <div><span class="text-slate-400">Topic / Issue:</span> <strong>${escapeHtml(simState.issue || "Pending")}</strong></div>
+        <div><span class="text-slate-400">Vehicle / Asset:</span> <strong>${escapeHtml(simState.detail || "Not specified")}</strong></div>
+        <div><span class="text-slate-400">Time Preference:</span> <strong>${escapeHtml(simState.timePref || "None yet")}</strong></div>
+        <div><span class="text-slate-400">Callback Line:</span> <strong>${escapeHtml(simState.callbackPhone || "Primary")}</strong></div>
+        <div><span class="text-slate-400">Human Escalated:</span> <strong>${simState.escalated ? "Yes" : "No"}</strong></div>
+        <div><span class="text-slate-400">Job / Slot Secured:</span> <strong>${simState.secured ? "Yes" : "No"}</strong></div>
+      `;
+    }
+
+    function renderAll() {
+      updateKpis();
+      renderPipeline();
+      renderInbox();
+      renderSimulator();
+    }
+
+    // Initialize UI on load
+    syncConfigInputs();
+    resetSimulatorThread();
+    renderAll();
+  </script>
+</body>
+</html>

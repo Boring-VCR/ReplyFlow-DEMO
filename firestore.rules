@@ -1,0 +1,613 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Reusable Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(ownerId) {
+      return isVerified() && ownerId == request.auth.uid;
+    }
+
+    function isAdminDemoUser() {
+      return isVerified() && request.auth.token.email == 'coateschase40@gmail.com';
+    }
+
+    function isParentBusinessOwner(businessId) {
+      return isValidId(businessId)
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid;
+    }
+
+    function hasActiveSubscription() {
+      return exists(/databases/$(database)/documents/subscriptions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.onboardingPaid == true
+        && get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function subTier() {
+      return get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.tier;
+    }
+
+    function expectedBusinessId(slot) {
+      return request.auth.uid + '_slot_' + string(int(slot));
+    }
+
+    function hasNoProvisionedTwilio(data) {
+      return !('twilioConfig' in data) || data.twilioConfig == null || (
+        data.twilioConfig.phoneNumber == ''
+        && data.twilioConfig.phoneSid == ''
+        && data.twilioConfig.messagingServiceSid == ''
+        && data.twilioConfig.brandSid == ''
+        && data.twilioConfig.campaignSid == ''
+        && data.twilioConfig.tenDlcStatus == 'not_started'
+      );
+    }
+
+    function hasNoEnabledCalendar(data) {
+      return !('calendarConfig' in data) || data.calendarConfig == null || data.calendarConfig.enabled == false;
+    }
+
+    function isAllowedBySubscriptionTier(businessId, data) {
+      let sub = get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data;
+      let slot = int(data.slotIndex);
+      return sub != null
+        && sub.onboardingPaid == true
+        && sub.status == 'active'
+        && slot >= 1 && slot <= 10
+        && businessId == request.auth.uid + '_slot_' + string(slot)
+        && (
+          (
+            sub.tier == 'pro'
+            && data.industry in ['auto', 'roofing', 'hvac', 'medspa', 'dental']
+          ) || (
+            sub.tier == 'growth'
+            && slot <= 3
+            && data.industry in ['auto', 'roofing', 'hvac', 'medspa', 'dental']
+            && data.crmConfig.provider in ['none', 'webhook_zapier', 'hubspot', 'gohighlevel']
+            && data.crmConfig.autoSyncOnMissedCall == false
+            && data.crmConfig.autoSyncOnEscalation == false
+            && data.crmConfig.autoSyncOnSecured == false
+            && hasNoProvisionedTwilio(data)
+          ) || (
+            sub.tier == 'starter'
+            && slot == 1
+            && data.industry in ['auto', 'roofing']
+            && data.crmConfig.provider == 'none'
+            && (!('googlePlace' in data) || data.googlePlace == null)
+            && hasNoEnabledCalendar(data)
+            && hasNoProvisionedTwilio(data)
+          )
+        );
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'tier',
+          'onboardingPaid',
+          'onboardingFeeCents',
+          'monthlyPriceCents',
+          'status',
+          'receiptId',
+          'entitlementToken',
+          'tokenVersion',
+          'billingName',
+          'cardLast4',
+          'activatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'tier',
+          'onboardingPaid',
+          'onboardingFeeCents',
+          'monthlyPriceCents',
+          'status',
+          'receiptId',
+          'entitlementToken',
+          'tokenVersion',
+          'billingName',
+          'cardLast4',
+          'activatedAtMs',
+          'canceledAtMs',
+          'cancelReason',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.tier in ['starter', 'growth', 'pro']
+        && data.onboardingPaid == true
+        && (
+          (
+            data.onboardingFeeCents == 29900
+            && (
+              (data.tier == 'starter' && data.monthlyPriceCents == 9900) ||
+              (data.tier == 'growth' && data.monthlyPriceCents == 24900) ||
+              (data.tier == 'pro' && data.monthlyPriceCents == 49900)
+            )
+          ) || (
+            isAdminDemoUser()
+            && data.onboardingFeeCents == 0
+            && data.monthlyPriceCents == 0
+            && data.receiptId.matches('^admin_demo_.*')
+          )
+        )
+        && data.status in ['active', 'canceled']
+        && data.receiptId is string && data.receiptId.size() >= 6 && data.receiptId.size() <= 100
+        && (
+          (
+            data.status == 'active'
+            && data.entitlementToken is string
+            && data.entitlementToken.size() >= 30 && data.entitlementToken.size() <= 1500
+            && data.entitlementToken.matches('^[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+$')
+          ) || (
+            data.status == 'canceled'
+            && data.entitlementToken == null
+            && ('canceledAtMs' in data) && (data.canceledAtMs is int || data.canceledAtMs is float) && data.canceledAtMs > 0
+          )
+        )
+        && (!('canceledAtMs' in data) || data.canceledAtMs == null || data.canceledAtMs is int || data.canceledAtMs is float)
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 200))
+        && data.tokenVersion is int && data.tokenVersion >= 1 && data.tokenVersion <= 1000000
+        && data.billingName is string && data.billingName.size() >= 2 && data.billingName.size() <= 80
+        && data.cardLast4 is string && data.cardLast4.matches('^[0-9]{4}$')
+        && (data.activatedAtMs is int || data.activatedAtMs is float) && data.activatedAtMs > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Ultra-lean Pigeonhole validation (exact map.size() + exact key checks) keeps business
+    // create/update comfortably below Firestore's 1,000-expression limit with zero shadow fields.
+    function isValidBrain(b) {
+      return b.size() == 6
+        && b.services.size() <= 2500
+        && b.pricingPolicy.size() <= 2500
+        && b.inspectionsTurnaround.size() <= 2500
+        && b.dropoffAccess.size() <= 2500
+        && b.warrantiesInsurance.size() <= 2500
+        && b.escalationSafety.size() <= 2500;
+    }
+
+    function isValidGooglePlace(gp) {
+      return gp.size() == 7
+        && gp.placeId.size() <= 200
+        && gp.displayName.size() <= 200
+        && gp.formattedAddress.size() <= 300
+        && gp.phone.size() <= 40
+        && gp.websiteUri.size() <= 300
+        && gp.mapsUri.size() <= 400
+        && gp.weekdayDescriptions.size() <= 7;
+    }
+
+    function isValidCrmConfig(c) {
+      return c.size() == 9
+        && c.provider in ['none', 'webhook_zapier', 'tekmetric', 'shopmonkey', 'jobber', 'acculynx', 'hubspot', 'gohighlevel']
+        && c.webhookUrl.size() <= 500
+        && c.apiToken.size() <= 500
+        && c.accountOrShopId.size() <= 120
+        && c.pipelineOrStage.size() <= 120
+        && c.autoSyncOnMissedCall is bool
+        && c.autoSyncOnEscalation is bool
+        && c.autoSyncOnSecured is bool
+        && (c.connectedAt == null || c.connectedAt is number);
+    }
+
+    function isValidTwilioConfig(t) {
+      return t.size() == 11
+        && t.phoneNumber.size() <= 40
+        && t.phoneSid.size() <= 64
+        && t.messagingServiceSid.size() <= 64
+        && t.brandSid.size() <= 64
+        && t.campaignSid.size() <= 64
+        && t.tenDlcStatus in ['not_started', 'brand_pending', 'brand_verified', 'campaign_pending', 'verified', 'failed']
+        && t.legalBusinessName.size() <= 140
+        && t.ein.size() <= 20
+        && t.vertical.size() <= 60
+        && t.areaCode.size() <= 10
+        && (t.webhooksSyncedAt == null || t.webhooksSyncedAt is number);
+    }
+
+    function isValidCalendarConfig(c) {
+      return c.size() == 6
+        && c.enabled is bool
+        && c.calendarId.size() <= 200
+        && c.calendarSummary.size() <= 200
+        && c.timeZone.size() <= 100
+        && c.slotDurationMinutes >= 15 && c.slotDurationMinutes <= 240
+        && (c.lastSyncedAt == null || c.lastSyncedAt is number);
+    }
+
+    function isValidBusiness(d) {
+      let hasGp = 'googlePlace' in d;
+      let hasTw = 'twilioConfig' in d;
+      let hasCal = 'calendarConfig' in d;
+      return d.size() == (17 + (hasGp ? 1 : 0) + (hasTw ? 1 : 0) + (hasCal ? 1 : 0))
+        && d.ownerId == request.auth.uid
+        && d.slotIndex >= 1 && d.slotIndex <= 10
+        && d.businessName.size() >= 1 && d.businessName.size() <= 140
+        && d.personaName.size() >= 1 && d.personaName.size() <= 60
+        && d.ticketValue >= 0 && d.ticketValue <= 1000000
+        && d.address.size() <= 300
+        && d.phone.size() <= 40
+        && d.website.size() <= 300
+        && d.hoursLabel.size() <= 300
+        && d.autoResumeMinutes >= 0 && d.autoResumeMinutes <= 1440
+        && d.openSlotsSample.size() >= 1 && d.openSlotsSample.size() <= 10
+        && d.quickPrompts.size() >= 1 && d.quickPrompts.size() <= 10
+        && isValidBrain(d.brain)
+        && isValidCrmConfig(d.crmConfig)
+        && (!hasGp || d.googlePlace == null || isValidGooglePlace(d.googlePlace))
+        && (!hasTw || d.twilioConfig == null || isValidTwilioConfig(d.twilioConfig))
+        && (!hasCal || d.calendarConfig == null || isValidCalendarConfig(d.calendarConfig))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'businessId',
+          'name',
+          'phone',
+          'channel',
+          'stage',
+          'stageLabel',
+          'summary',
+          'secured',
+          'hotLead',
+          'nonSmsLine',
+          'optedOut',
+          'humanLocked',
+          'lastActor',
+          'handoffNote',
+          'lastCallAt',
+          'missedCount',
+          'messages',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'businessId',
+          'name',
+          'phone',
+          'channel',
+          'stage',
+          'stageLabel',
+          'summary',
+          'secured',
+          'hotLead',
+          'nonSmsLine',
+          'optedOut',
+          'humanLocked',
+          'lastActor',
+          'handoffNote',
+          'lastCallAt',
+          'missedCount',
+          'messages',
+          'lastCrmSyncStatus',
+          'lastCrmSyncAt',
+          'lastCrmSyncProvider',
+          'calendarEventId',
+          'calendarEventUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.businessId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
+        && data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 80
+        && data.stage in ['silent_drip_1', 'silent_drip_2', 'silent_drip_3', 'callback_needed', 'quote_revival', 'secured', 'engaged']
+        && data.stageLabel is string && data.stageLabel.size() >= 1 && data.stageLabel.size() <= 140
+        && data.summary is string && data.summary.size() <= 500
+        && data.secured is bool
+        && data.hotLead is bool
+        && data.nonSmsLine is bool
+        && data.optedOut is bool
+        && data.humanLocked is bool
+        && data.lastActor in ['bot', 'staff', 'customer']
+        && data.handoffNote is string && data.handoffNote.size() <= 1000
+        && (data.lastCallAt == null || data.lastCallAt is int || data.lastCallAt is float)
+        && data.missedCount is int && data.missedCount >= 0 && data.missedCount <= 500
+        && data.messages is list && data.messages.size() >= 1 && data.messages.size() <= 100 && data.messages[0] is map
+        && (!('lastCrmSyncStatus' in data) || data.lastCrmSyncStatus in ['synced', 'failed', 'pending'])
+        && (!('lastCrmSyncAt' in data) || data.lastCrmSyncAt is int || data.lastCrmSyncAt is float)
+        && (!('lastCrmSyncProvider' in data) || (data.lastCrmSyncProvider is string && data.lastCrmSyncProvider.size() <= 60))
+        && (!('calendarEventId' in data) || (data.calendarEventId is string && data.calendarEventId.size() <= 200))
+        && (!('calendarEventUrl' in data) || (data.calendarEventUrl is string && data.calendarEventUrl.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmSyncLog(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'businessId',
+          'leadId',
+          'provider',
+          'eventType',
+          'status',
+          'httpStatus',
+          'message',
+          'isTest',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'businessId',
+          'leadId',
+          'provider',
+          'eventType',
+          'status',
+          'httpStatus',
+          'message',
+          'isTest',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.businessId)
+        && isValidId(data.leadId)
+        && data.provider in ['webhook_zapier', 'tekmetric', 'shopmonkey', 'jobber', 'acculynx', 'hubspot', 'gohighlevel']
+        && data.eventType in ['connection_test', 'missed_call', 'escalation', 'slot_secured', 'manual_push']
+        && data.status in ['success', 'error']
+        && data.httpStatus is int && data.httpStatus >= 0 && data.httpStatus <= 599
+        && data.message is string && data.message.size() <= 400
+        && data.isTest is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminAnalyticsRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'businessName',
+          'ownerEmail',
+          'industry',
+          'tier',
+          'status',
+          'monthlyPriceCents',
+          'onboardingFeeCents',
+          'startedAtMs',
+          'canceledAtMs',
+          'cancelReason',
+          'isMockSeed'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'businessName',
+          'ownerEmail',
+          'industry',
+          'tier',
+          'status',
+          'monthlyPriceCents',
+          'onboardingFeeCents',
+          'startedAtMs',
+          'canceledAtMs',
+          'cancelReason',
+          'isMockSeed'
+        ])
+        && isValidId(data.id)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 140
+        && data.industry in ['auto', 'roofing', 'hvac', 'medspa', 'dental']
+        && data.tier in ['starter', 'growth', 'pro']
+        && data.status in ['active', 'canceled']
+        && data.monthlyPriceCents is int && data.monthlyPriceCents >= 0 && data.monthlyPriceCents <= 1000000
+        && data.onboardingFeeCents is int && data.onboardingFeeCents >= 0 && data.onboardingFeeCents <= 1000000
+        && (data.startedAtMs is int || data.startedAtMs is float) && data.startedAtMs > 0
+        && (data.canceledAtMs == null || data.canceledAtMs is int || data.canceledAtMs is float)
+        && data.cancelReason is string && data.cancelReason.size() <= 200
+        && data.isMockSeed is bool;
+    }
+
+    // Collection: subscriptions (single doc per verified uid, zero list enumeration)
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidSubscription(incoming())
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidSubscription(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().onboardingPaid == true
+        && (isAdminDemoUser() || incoming().onboardingFeeCents == existing().onboardingFeeCents)
+        && (isAdminDemoUser() || incoming().tokenVersion > existing().tokenVersion)
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tier',
+            'monthlyPriceCents',
+            'status',
+            'receiptId',
+            'entitlementToken',
+            'tokenVersion',
+            'billingName',
+            'cardLast4',
+            'activatedAtMs',
+            'canceledAtMs',
+            'cancelReason',
+            'updatedAt'
+          ]) || (
+            isAdminDemoUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'tier',
+              'onboardingFeeCents',
+              'monthlyPriceCents',
+              'status',
+              'receiptId',
+              'entitlementToken',
+              'tokenVersion',
+              'billingName',
+              'cardLast4',
+              'activatedAtMs',
+              'canceledAtMs',
+              'cancelReason',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Collection: businesses (slot-capped & feature-gated by active subscription tier)
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && (
+        (resource == null && isVerified() && businessId.matches('^' + request.auth.uid + '_slot_([1-9]|10)$')) ||
+        (resource != null && isOwner(existing().ownerId))
+      );
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAllowedBySubscriptionTier(businessId, incoming())
+        && isValidBusiness(incoming());
+
+      allow update: if isVerified()
+        && isValidId(businessId)
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().slotIndex == existing().slotIndex
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAllowedBySubscriptionTier(businessId, incoming())
+        && isValidBusiness(incoming());
+
+      allow delete: if isValidId(businessId) && isOwner(existing().ownerId);
+    }
+
+    // Collection: leads
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasActiveSubscription()
+        && isParentBusinessOwner(incoming().businessId);
+
+      allow update: if isVerified()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().businessId == existing().businessId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasActiveSubscription()
+        && (
+          (existing().optedOut == false && incoming().diff(existing()).affectedKeys().hasOnly([
+            'stage',
+            'stageLabel',
+            'summary',
+            'secured',
+            'hotLead',
+            'nonSmsLine',
+            'optedOut',
+            'humanLocked',
+            'lastActor',
+            'handoffNote',
+            'lastCallAt',
+            'missedCount',
+            'messages',
+            'lastCrmSyncStatus',
+            'lastCrmSyncAt',
+            'lastCrmSyncProvider',
+            'calendarEventId',
+            'calendarEventUrl',
+            'updatedAt'
+          ])) ||
+          (existing().optedOut == true && incoming().diff(existing()).affectedKeys().hasOnly([
+            'optedOut',
+            'humanLocked',
+            'handoffNote',
+            'lastCrmSyncStatus',
+            'lastCrmSyncAt',
+            'lastCrmSyncProvider',
+            'calendarEventId',
+            'calendarEventUrl',
+            'updatedAt'
+          ]))
+        );
+
+      allow delete: if isValidId(leadId) && isOwner(existing().ownerId);
+    }
+
+    // Collection: crmSyncLogs (append-only audit log, Growth+ only)
+    match /crmSyncLogs/{logId} {
+      allow get: if isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidCrmSyncLog(incoming())
+        && incoming().createdAt == request.time
+        && isParentBusinessOwner(incoming().businessId)
+        && hasActiveSubscription()
+        && (
+          subTier() == 'pro' ||
+          (
+            subTier() == 'growth'
+            && incoming().provider in ['webhook_zapier', 'hubspot', 'gohighlevel']
+            && incoming().eventType in ['connection_test', 'manual_push']
+          )
+        );
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Collection: adminAnalyticsRecords (strictly locked to verified owner admin account)
+    match /adminAnalyticsRecords/{recordId} {
+      allow get: if isValidId(recordId) && isAdminDemoUser();
+      allow list: if isAdminDemoUser();
+      allow create, update: if isValidId(recordId)
+        && isAdminDemoUser()
+        && isValidAdminAnalyticsRecord(incoming());
+      allow delete: if isValidId(recordId) && isAdminDemoUser();
+    }
+  }
+}
