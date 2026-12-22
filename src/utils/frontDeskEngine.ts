@@ -323,8 +323,17 @@ function parseSlotTimeFromText(
   }
 
   // 2. Bare clock time without AM/PM (e.g. "10:30", "2:00", "at 9", "8:30")
-  const bareClock = rawText.match(/(?:^|\bat\s+|\baround\s+|\bfor\s+|\b)([1-9]|1[0-2]):([0-5]\d)\b/i)
-    || rawText.match(/\b(?:at|around|for)\s+([1-9]|1[0-2])\b(?!\s*(?:st|nd|rd|th|day|days|mile|miles|%|year|month))/i);
+  // Avoid mistaking pricing quantities like "for 8 veneers" or "for 4 units" as clock times.
+  const isBarePricingQuestion =
+    /\b(how much|quote|ballpark|cost|price|pricing|total)\b/i.test(lower) &&
+    !/\b(am|pm|o'?clock)\b/i.test(lower);
+  const bareClock =
+    rawText.match(/(?:^|\bat\s+|\baround\s+|\bfor\s+|\b)([1-9]|1[0-2]):([0-5]\d)\b/i) ||
+    (!isBarePricingQuestion
+      ? rawText.match(
+          /\b(?:at|around|for)\s+([1-9]|1[0-2])\b(?!\s*(?:st|nd|rd|th|day|days|mile|miles|%|year|years|month|months|week|weeks|hour|hours|hr|hrs|min|mins|minute|minutes|veneer|veneers|syringe|syringes|unit|units|crown|crowns|implant|implants|tooth|teeth|shingle|shingles|sq|sqft|ton|tons|foot|feet|ft|inch|inches|dollar|dollars|buck|bucks|car|cars|vehicle|vehicles|person|people|guest|guests|area|areas|treatment|treatments)\b)/i
+        )
+      : null);
   if (bareClock) {
     const hr = parseInt(bareClock[1], 10);
     const min = bareClock[2] || '00';
@@ -348,9 +357,10 @@ function parseSlotTimeFromText(
   const morningSlot = slots.find((s) => /am/i.test(s)) || slots[0];
   const afternoonSlot = slots.find((s) => /pm/i.test(s)) || slots[slots.length - 1];
 
-  const botOfferedSlots = /\b(openings?|available|work well|which time|which works|suits you)\b/i.test(
-    lastBotReply
-  );
+  const hasExplicitDayInMsg =
+    /\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?:st|nd|rd|th))\b/i.test(
+      lower
+    );
 
   if (/\b(first\s*(?:one|slot|option|opening)|earlier\s*(?:one|slot|time)|earliest)\b/i.test(lower)) {
     return morningSlot;
@@ -358,11 +368,20 @@ function parseSlotTimeFromText(
   if (/\b(second\s*(?:one|slot|option)|later\s*(?:one|slot|time))\b/i.test(lower)) {
     return afternoonSlot;
   }
-  if (/\bmorning\s*(?:slot|one|option|time|opening)?\b/i.test(lower) && (botOfferedSlots || /\bslot|opening|schedule|book|tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday\b/i.test(lower))) {
-    return morningSlot;
+  // Only map bare "morning" / "afternoon" into a booked slot when the user explicitly selects a slot/option
+  // (e.g. "the morning slot", "morning one") or is NOT asking an open-ended day+period question ("Can I come in Tuesday morning?")
+  const explicitPeriodPick = /\b(the\s+)?(morning|afternoon)\s+(?:slot|one|option|time|opening)\b/i.test(
+    lower
+  );
+  if (explicitPeriodPick) {
+    return /\bafternoon\b/i.test(lower) ? afternoonSlot : morningSlot;
   }
-  if (/\bafternoon\s*(?:slot|one|option|time|opening)?\b/i.test(lower) && (botOfferedSlots || /\bslot|opening|schedule|book|tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday\b/i.test(lower))) {
-    return afternoonSlot;
+  const botOfferedSlots = /\b(openings?|available|work well|which time|which works|suits you)\b/i.test(
+    lastBotReply
+  );
+  if (!hasExplicitDayInMsg && botOfferedSlots) {
+    if (/\bmorning\b/i.test(lower)) return morningSlot;
+    if (/\bafternoon\b/i.test(lower)) return afternoonSlot;
   }
 
   return null;
@@ -373,6 +392,7 @@ function extractCustomerName(text: string): string | null {
     /\bmy name is\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)/i,
     /\bthis is\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)/i,
     /\bi['’]m\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/,
+    /\bi\s+am\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/,
   ];
   for (const pat of patterns) {
     const m = text.match(pat);
@@ -536,11 +556,43 @@ function buildFlatRateQuoteReply(
   const policySentence = sentences.find((s) => /never|without|require|cannot/i.test(s));
   const meta = INDUSTRY_META[industry];
 
-  // Universal keyword-scored match across all 5 industries + custom rates
+  const isCustomQuoteAsk =
+    /\b(ballpark|rough|replacement|replace|full\s+system|multi[- ]syringe|full\s+mouth|veneers?|transmission|repipe|major\s+repair|custom|throw\s+out\s+a\s+number|over\s+text|exact\s+quote)\b/i.test(
+      lower
+    ) && !/\b(tarp|tarping|oil|alignment|diagnostic|diag|tune[- ]up|hydrafacial|visia|cleaning|new\s+patient)\b/i.test(lower);
+
+  if (isCustomQuoteAsk) {
+    const customRule = policySentence || meta.pricingDefaultRule;
+    const listedLead = flatRateSentences[0] ? ` (${flatRateSentences[0]})` : '';
+    return `${customRule}${listedLead} Would you like to reserve an inspection window or speak with our ${meta.advisorRole}?`;
+  }
+
+  // Universal keyword-scored match across active industry + custom rates
   const userTokens = lower
     .replace(/[^a-z0-9\s/-]/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !['how', 'much', 'does', 'cost', 'quote', 'price', 'rate', 'for', 'the', 'what'].includes(w));
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        ![
+          'how',
+          'much',
+          'does',
+          'cost',
+          'quote',
+          'price',
+          'rate',
+          'rates',
+          'for',
+          'the',
+          'what',
+          'are',
+          'your',
+          'can',
+          'you',
+          'give',
+        ].includes(w)
+    );
 
   let bestRateSentence: string | null = null;
   let bestScore = 0;
@@ -584,6 +636,17 @@ function buildAmenityOrPolicyReply(
     .filter(Boolean);
   const meta = INDUSTRY_META[industry];
 
+  if (/\b(cancel(?:lation)?\s*policy|late\s*cancel|no[- ]show|cancel(?:lation)?\s*fee|24[- ]hour\s*notice)\b/i.test(lower)) {
+    const cancelSentence =
+      sentences.find((s) => /cancel|notice|fee|reschedul/i.test(s)) ||
+      'We kindly ask for advance notice if you need to move or cancel an appointment so we can open that window for other guests.';
+    return {
+      route: 'Front-Desk Concierge · Cancellation Policy',
+      policy: 'Quality Guarantee & Guest Policy',
+      reply: `${cancelSentence} Let me know if you need to adjust an upcoming visit.`,
+    };
+  }
+
   if (
     /\b(insurance|claim|adjuster|xactimate|state farm|allstate|usaa|farmers|progressive|geico|travelers|carmax|endurance|silverrock|extended warranty|home warranty|american home shield|choice home|delta dental|cigna|metlife|aetna|ppo|carecredit|sunbit|cherry|alle|aspire|hsa|fsa|financing|payment plan)\b/i.test(
       lower
@@ -625,6 +688,24 @@ function buildAmenityOrPolicyReply(
 
 export const SMS_COMPLIANCE_FOOTER = 'Reply STOP to opt out, HELP for help.';
 
+export function isOptOutMessage(rawText: string): boolean {
+  const lower = String(rawText || '').trim().toLowerCase();
+  if (!lower) return false;
+  // Exact TCPA opt-out keywords (bare "cancel" intentionally excluded per product choice -> handled as appointment cancellation)
+  if (/^(stop|stopall|unsubscribe|quit|end|revoke|opt\s*out|optout)[!.\s]*$/i.test(lower)) {
+    return true;
+  }
+  // Natural-language opt-out requests for TCPA compliance
+  if (
+    /\b(?:please\s+)?stop\s+(?:texting|messaging|contacting)\b|\b(?:don'?t|do\s+not|never)\s+(?:text|message|contact)\s+(?:me|this\s+number|us)\b|\bstop!\s*(?:don'?t|do\s+not)\s+text\b|\b(?:take|remove)\s+me\s+off\b|\bno\s+more\s+(?:texts|messages|sms)\b|\bunsubscribe\s+me\b|\bopt\s+me\s+out\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function checkHardCompliance(
   rawText: string,
   businessName: string,
@@ -635,7 +716,7 @@ export function checkHardCompliance(
   const lower = rawText.trim().toLowerCase();
   const meta = INDUSTRY_META[industry];
 
-  if (/^(stop|stopall|unsubscribe|cancel|quit|end|revoke|opt\s*out)[!.\s]*$/i.test(lower)) {
+  if (isOptOutMessage(rawText)) {
     return {
       optedOut: true,
       reply: `You have been unsubscribed from ${businessName} SMS messages and will not receive further automated texts. Reply START anytime if you would like to reconnect.`,
@@ -696,27 +777,31 @@ function isSafetyHazard(lower: string, industry: IndustryKey): boolean {
   }
 
   if (industry === 'auto') {
-    return /\b(violent(?:ly)? shaking|shaking violently|brake pedal|no brakes|brakes failed|overheating|smoke|flashing check[- ]engine|check[- ]engine.*flashing|fuel leak)\b/i.test(
+    return /\b(violent(?:ly)? shaking|shaking violently|brake pedal|no brakes|brakes failed|overheating|smoke|smoking|coolant.*pouring|pouring.*coolant|flashing check[- ]engine|check[- ]engine.*flashing|fuel leak)\b/i.test(
       lower
     );
   }
 
   if (industry === 'roofing') {
-    return /\b(active leak|actively leaking|water.*pouring|pouring.*water|leaking through.*ceiling|water.*ceiling|sagging.*ceiling|ceiling.*sagging|wet ceiling|collapse)\b/i.test(
+    return /\b(active leak|actively leaking|water.*pouring|pouring.*water|leaking through.*ceiling|water.*ceiling|sagging.*ceiling|ceiling.*sagging|wet ceiling|bare wood.*rain|tree.*crashed.*roof|collapse)\b/i.test(
       lower
     );
   }
 
   if (industry === 'hvac') {
-    return /\b(sewage backing up|no heat.*freezing|water.*pouring|pipe.*burst|active leak)\b/i.test(lower);
+    return /\b(sewage backing up|no heat.*freezing|house is freezing|[234]\d\s*degrees.*(?:inside|house)|water.*pouring|pipe.*burst|active leak|smoking)\b/i.test(
+      lower
+    );
   }
 
   if (industry === 'medspa') {
-    return /\b(severe pain|spreading rash|hives|swelling|infection|bruising.*blanch)\b/i.test(lower);
+    return /\b(severe pain|throbbing pain|bruising spreading|spreading bruising|spreading rash|hives|swelling|infection|oozing|drooping|bruising.*blanch)\b/i.test(
+      lower
+    );
   }
 
   if (industry === 'dental') {
-    return /\b(severe pain|facial swelling|face is swelling|swelling|abscess|fever|bleeding|knocked out)\b/i.test(
+    return /\b(severe pain|facial swelling|face is swelling|face is swollen|swollen on one side|swollen.*jaw|jaw.*swollen|swelling|abscess|pus\b|fever|bleeding|knocked out)\b/i.test(
       lower
     );
   }
@@ -753,36 +838,42 @@ function buildSafetyTriageReply(
 function detectCoveredServiceIssue(
   lower: string,
   config: BusinessConfig,
+  industry: IndustryKey,
   meta: IndustryMeta
 ): string | null {
-  const rules: Array<{ pattern: RegExp; label: string }> = [
-    // Auto
-    { pattern: /\b(shocks|struts|suspension)\b/i, label: 'Shocks & Struts / Suspension' },
-    { pattern: /\bbrake/i, label: 'Brake Service' },
-    { pattern: /\balign/i, label: 'Wheel Alignment' },
-    { pattern: /\boil\b/i, label: 'Oil & Safety Maintenance' },
-    { pattern: /\b(check engine|diag|diagnostics|timing belt|alternator|starter|battery|radiator|transmission|clutch|awd|hybrid|diesel)\b/i, label: 'Mechanical Diagnostics & Repair' },
-    // Roofing
-    { pattern: /\b(flashing|chimney|skylight|ridge vent|gutter|downspout|soffit|fascia|siding)\b/i, label: 'Roofing, Flashing & Exterior Repair' },
-    { pattern: /\b(hail|wind|storm|roof|shingle|tarp|metal roof|tpo|epdm|cedar shake)\b/i, label: 'Storm & Roof Inspection' },
-    // HVAC & Plumbing
-    { pattern: /\b(furnace|heat pump|boiler|mini[- ]split|thermostat|ceiling vent|duct|air[- ]conditioning|a\/c|ac\b|water heater|tankless|plumbing|pipe|drain|sump pump|toilet|faucet|repipe|humidifier)\b/i, label: 'HVAC / Plumbing Service' },
-    // MedSpa
-    { pattern: /\b(hydrafacial|botox|dysport|juvederm|restylane|sculptra|kybella|filler|microneedling|morpheus8|coolsculpting|laser|peel|dermaplaning|visia|facial|skin consultation)\b/i, label: 'Aesthetic Consultation / Treatment' },
-    // Dental
-    { pattern: /\b(invisalign|clear aligner|crown|veneers?|implant|root canal|cleaning|x-ray|whitening|toothache|cavity|filling|chipped tooth|broken tooth|extraction|night guard|new patient exam)\b/i, label: 'Dental Consultation / Treatment' },
-  ];
+  const industryRules: Record<IndustryKey, Array<{ pattern: RegExp; label: string }>> = {
+    auto: [
+      { pattern: /\b(shocks|struts|suspension)\b/i, label: 'Shocks & Struts / Suspension' },
+      { pattern: /\b(brake|brke|squeak(?:ing)?\s+(?:when\s+i\s+stop|sound|noise)|grinding\s+(?:when\s+i\s+stop|brakes?))\b/i, label: 'Brake Service' },
+      { pattern: /\balign(?:ment|mnt)?\b/i, label: 'Wheel Alignment' },
+      { pattern: /\boil\b/i, label: 'Oil & Safety Maintenance' },
+      { pattern: /\b(check engine|diag|diagnostics|timing belt|alternator|starter|battery|radiator|transmission|clutch|awd|hybrid|diesel)\b/i, label: 'Mechanical Diagnostics & Repair' },
+    ],
+    roofing: [
+      { pattern: /\b(flashing|chimney|skylight|ridge vent|gutter|downspout|soffit|fascia|siding)\b/i, label: 'Roofing, Flashing & Exterior Repair' },
+      { pattern: /\b(hail|wind(?:storm)?|storm|roof|rroof|shingle|tarp|metal roof|tpo|epdm|cedar shake|missing\s+(?:a\s+bunch\s+of\s+)?tabs)\b/i, label: 'Storm & Roof Inspection' },
+    ],
+    hvac: [
+      { pattern: /\b(furnace|furace|heat pump|boiler|mini[- ]split|thermostat|ceiling vent|vents?\s+(?:are\s+)?blowing\s+cold|house\s+is\s+freezing|no\s+heat|duct|air[- ]conditioning|a\/c|ac\b|water heater|tankless|plumbing|pipe|drain|sump pump|toilet|faucet|repipe|humidifier)\b/i, label: 'HVAC / Plumbing Service' },
+    ],
+    medspa: [
+      { pattern: /\b(hydrafacial|hydrafacail|botox|botx|dysport|juvederm|restylane|sculptra|kybella|filler|microneedling|morpheus8|coolsculpting|laser|peel|dermaplaning|visia|facial|skin\s+consultation|skin\s+to\s+glow|glow\s+before)\b/i, label: 'Aesthetic Consultation / Treatment' },
+    ],
+    dental: [
+      { pattern: /\b(invisalign|invsalign|clear aligner|crown|veneers?|implant|root canal|cleaning|x-ray|whitening|toothache|molar|cavity|filling|chipped tooth|broken tooth|extraction|night guard|new patient exam|cold water.*(?:ache|hurt|sensitiv))\b/i, label: 'Dental Consultation / Treatment' },
+    ],
+  };
 
-  for (const r of rules) {
+  for (const r of industryRules[industry] || []) {
     if (r.pattern.test(lower)) {
       return r.label;
     }
   }
 
-  // Fallback dynamic match against custom services in Business Setup (before Excludes)
+  // Fallback dynamic match strictly against custom services listed for THIS business (before Excludes)
   const includedClause = (config.brain.services.split(/excludes?/i)[0] || '').toLowerCase();
   const words = lower.replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter((w) => w.length >= 4);
-  const stopWords = new Set(['what', 'when', 'where', 'which', 'have', 'with', 'that', 'this', 'from', 'your', 'about', 'work', 'need', 'want', 'does', 'could', 'would', 'they', 'here', 'just']);
+  const stopWords = new Set(['what', 'when', 'where', 'which', 'have', 'with', 'that', 'this', 'from', 'your', 'about', 'work', 'need', 'want', 'does', 'could', 'would', 'they', 'here', 'just', 'offer', 'replace', 'inspect']);
   for (const w of words) {
     if (!stopWords.has(w) && includedClause.includes(w)) {
       return meta.defaultTopic;
@@ -981,7 +1072,11 @@ export function buildOfflineSafetyNetReply(
   }
 
   // 2. Active Job / Order / Dispatch Status Check
-  if (/\b(status|update on|ready yet|done yet|finished yet|where is my|lab order)\b/i.test(lower)) {
+  if (
+    /\b(status|update on|ready yet|done yet|finished yet|where is my|lab order|any eta|eta on|is my .* available|what time (?:was|is) my (?:appointment|follow-?up|cleaning|visit)|crown back from|pre-?authorization)\b/i.test(
+      lower
+    )
+  ) {
     const assetNote = nextDetail ? ` on your ${nextDetail}` : '';
     return finalize(
       `Of course${greetingName}, I want to make sure you get an accurate update${assetNote}. Because live schedule and lab progress is tracked directly on our internal board, I am flagging your assigned ${meta.advisorRole} now to message or call you back shortly with a full status.`,
@@ -997,12 +1092,29 @@ export function buildOfflineSafetyNetReply(
     );
   }
 
-  // 3. Explicit Callback / Human Handoff Request (handles bare "CALL" too!)
+  // 2b. Refund & Billing Dispute Escalation
+  if (/\b(refund|chargeback|overcharg(?:e|ed)|overpayment|billing\s+(?:issue|error|dispute)|dispute\s+(?:my|a)\s+(?:bill|charge|invoice))\b/i.test(lower)) {
+    const route = afterHoursMode ? 'After-Hours Billing Escalation Queue' : `${meta.callbackRoute} · Billing`;
+    return finalize(
+      `I understand${greetingName}, and I want our team to review your billing question promptly. I am flagging your message for a ${meta.advisorRole} and manager to follow up with you directly.`,
+      {
+        hotLead: true,
+        escalated: true,
+        issue: simState.issue || 'Billing / Refund Request',
+        routingDestination: route,
+        urgencyLevel: 'Priority',
+        policyMatched: 'Billing & Refund Escalation Policy',
+      },
+      [`Refund / billing request escalated -> ${route}`]
+    );
+  }
+
+  // 3. Explicit Callback / Human Handoff Request (handles bare "CALL" and phrases like "talk to a real human manager")
   const wantsCallback =
     /^(call|yes call|call please|callback|human|agent|representative|manager|advisor|speak to someone|live person)[!.\s]*$/i.test(
       lower
     ) ||
-    /\b(call me|give me a call|ring me|callback|call back|have someone call|have an advisor call|prefer a call|phone call|speak with (?:a |an |someone|your)|talk to a (?:person|human|manager))\b/i.test(
+    /\b(call me|give me a call|ring me|callback|call back|have someone call|have an advisor call|prefer a call|phone call|speak (?:with|to) (?:a |an |someone|your|real|live)|talk to (?:a |an )?(?:real\s+|live\s+)?(?:person|human|manager|advisor|agent|representative|someone))\b/i.test(
       lower
     );
 
@@ -1044,9 +1156,10 @@ export function buildOfflineSafetyNetReply(
     );
   }
 
-  // 4. Reschedule or Cancel Existing Appointment
+  // 4. Reschedule or Cancel Existing Appointment (bare "Cancel" handled as appointment cancellation per owner policy)
   if (
-    /\b(reschedule|re-schedule|move my (?:appointment|visit|slot|time)|change my (?:appointment|visit|time)|cancel my (?:appointment|visit|booking)|need to cancel)\b/i.test(
+    /^(cancel|cancel please)[!.\s]*$/i.test(lower) ||
+    /\b(reschedule|re-schedule|push back my (?:appointment|visit|slot|time)|move my (?:appointment|visit|slot|time)|change my (?:appointment|visit|time)|cancel my (?:appointment|visit|booking)|need to cancel)\b/i.test(
       lower
     )
   ) {
@@ -1096,7 +1209,11 @@ export function buildOfflineSafetyNetReply(
     );
   }
 
-  // 6. Operating Hours, Address & Service Area
+  const alsoAsksPricing = /\b(quote|estimate|how much|price|pricing|cost|rates?|fee|charge|deposit|free)\b/i.test(
+    lower
+  );
+
+  // 6. Operating Hours, Address & Service Area (also answers pricing on multi-question messages)
   if (
     /\b(where are you|your address|location|directions|service area|what cities|do you serve|what are your hours|when do you open|when do you close|hours today|are you open|phone number|website)\b/i.test(
       lower
@@ -1109,26 +1226,36 @@ export function buildOfflineSafetyNetReply(
     ]
       .filter(Boolean)
       .join(' · ');
+    const extraPricingSnippet = alsoAsksPricing
+      ? ` ${buildFlatRateQuoteReply(lower, config, industry).replace(/\s*Would you like to reserve.*$/i, '')}`
+      : '';
     return finalize(
       `We are located at ${config.address}, and our operating hours are ${config.hoursLabel}.${
         contactExtra ? ` (${contactExtra})` : ''
-      } Would you like me to reserve an appointment window or help with arrival details?`,
+      }${extraPricingSnippet} Would you like me to reserve an appointment window or help with arrival details?`,
       {
         routingDestination: 'Front-Desk Concierge · Hours & Location',
         urgencyLevel: 'Standard',
-        policyMatched: 'Operating Hours & Service Area Policy',
+        policyMatched: alsoAsksPricing
+          ? 'Operating Hours & Listed Pricing Policy'
+          : 'Operating Hours & Service Area Policy',
       },
       [`Shared address & hours (${config.hoursLabel})`]
     );
   }
 
-  // 7. Dynamic Date & Appointment Scheduling (supports full day+time, bare time, relative morning/afternoon, & general availability checks)
+  // 7. Dynamic Date & Appointment Scheduling (supports full day+time, bare time, relative morning/afternoon, multi-question hours+pricing)
   if (resolvedDate) {
+    const extraPricingSnippet = alsoAsksPricing
+      ? ` ${buildFlatRateQuoteReply(lower, config, industry).replace(/\s*Would you like to reserve.*$/i, '')}`
+      : '';
+
     if (resolvedDate.isClosedDay) {
       return finalize(
-        `We are closed on ${resolvedDate.label} (${config.hoursLabel}). Would ${resolvedDate.nextOpenDayName} at ${slotA} or ${slotB} work well for your schedule instead?`,
+        `We are closed on ${resolvedDate.label} (${config.hoursLabel}).${extraPricingSnippet} Would ${resolvedDate.nextOpenDayName} at ${slotA} or ${slotB} work well for your schedule instead?`,
         {
           hotLead: true,
+          timePref: resolvedDate.nextOpenDayName,
           routingDestination: 'Scheduling Desk · Closed-Day Redirect',
           urgencyLevel: 'Standard',
           policyMatched: 'Closed-Day Scheduling Policy',
@@ -1150,7 +1277,7 @@ export function buildOfflineSafetyNetReply(
       const fullSlot = `${resolvedDate.label} at ${resolvedTime}`;
       const detailNote = nextDetail ? ` for your ${nextDetail}` : '';
       return finalize(
-        `You are all set${greetingName}. I have reserved ${fullSlot} at ${config.businessName} (${config.address})${detailNote}. Please reply with any extra notes before your visit.`,
+        `You are all set${greetingName}. I have reserved ${fullSlot} at ${config.businessName} (${config.address})${detailNote}.${extraPricingSnippet} Please reply with any extra notes before your visit.`,
         {
           hotLead: true,
           timePref: fullSlot,
@@ -1175,7 +1302,7 @@ export function buildOfflineSafetyNetReply(
     return finalize(
       `For ${resolvedDate.label}, we currently have openings at ${offeredA}${
         offeredB && offeredB !== offeredA ? ` or ${offeredB}` : ''
-      }. Which time suits you best?`,
+      }.${extraPricingSnippet} Which time suits you best?`,
       {
         hotLead: true,
         timePref: resolvedDate.label,
@@ -1242,7 +1369,7 @@ export function buildOfflineSafetyNetReply(
   }
 
   // Short affirmative reply ("yes", "yeah", "sure", "please") after a concrete offer
-  if (/^(yes|yeah|yep|sure|please|definitely|absolutely|sounds good|let's do it|book it)[!.\s]*$/i.test(lower)) {
+  if (/^(yes|yeah|yep|sure|please|definitely|absolutely|let's do it|book it)[!.\s]*$/i.test(lower)) {
     if (/\b(call|phone)\b/i.test(simState.lastBotReply) && !/\bday|time|slot|opening|schedule\b/i.test(simState.lastBotReply)) {
       return finalize(
         `Certainly${greetingName}. I have escalated your request to our ${meta.advisorRole} for a personal callback as soon as they step free.`,
@@ -1297,7 +1424,7 @@ export function buildOfflineSafetyNetReply(
   }
 
   // 9. Listed Flat-Rate Pricing & Custom Quote Policy
-  if (/\b(quote|estimate|how much|price|pricing|cost|rate|fee|charge|deposit)\b/i.test(lower)) {
+  if (/\b(quote|estimate|how much|price|pricing|cost|rates?|fee|charge|deposit|ballpark)\b/i.test(lower)) {
     const pricingReply = buildFlatRateQuoteReply(lower, config, industry);
     return finalize(
       pricingReply,
@@ -1312,9 +1439,9 @@ export function buildOfflineSafetyNetReply(
     );
   }
 
-  // 10. Insurance Claims, Extended Warranties, Financing, Rewards & Shuttles
+  // 10. Insurance Claims, Extended Warranties, Financing, Rewards, Cancellation Policy & Shuttles
   if (
-    /\b(insurance|state farm|allstate|usaa|farmers|claim|adjuster|warranty|workmanship|loaner|shuttle|rideshare|uber|lyft|home warranty|american home shield|delta dental|cigna|metlife|aetna|ppo|carecredit|sunbit|cherry|alle|aspire|hsa|fsa|financing|payment)\b/i.test(
+    /\b(insurance|state farm|allstate|usaa|farmers|claim|adjuster|warranty|workmanship|loaner|shuttle|rideshare|uber|lyft|home warranty|american home shield|delta dental|cigna|metlife|aetna|ppo|carecredit|sunbit|cherry|alle|aspire|hsa|fsa|financing|payment|cancel(?:lation)?\s*policy|late\s*cancel|no[- ]show)\b/i.test(
       lower
     )
   ) {
@@ -1349,8 +1476,8 @@ export function buildOfflineSafetyNetReply(
     );
   }
 
-  // 12. Covered Service & Specialty Inquiry (Universal 5-industry + Business Setup brain matching)
-  const detectedServiceIssue = detectCoveredServiceIssue(lower, config, meta);
+  // 12. Covered Service & Specialty Inquiry (Strictly scoped to active business industry)
+  const detectedServiceIssue = detectCoveredServiceIssue(lower, config, industry, meta);
   if (detectedServiceIssue) {
     const finalIssue = simState.issue || detectedServiceIssue;
     const assetPhrase = nextDetail ? ` for your ${nextDetail}` : '';
@@ -1368,8 +1495,8 @@ export function buildOfflineSafetyNetReply(
     );
   }
 
-  // 13. Greeting Check-In
-  if (/^(hi|hello|hey|good morning|good afternoon|good evening|anyone there|are you there|is anyone available)[!?\s.]*$/i.test(lower)) {
+  // 13. Greeting Check-In (handles "Hello, anyone there?" too)
+  if (/^(?:(?:hi|hello|hey|good morning|good afternoon|good evening)[,!?\s.]*)+(?:\s*(?:anyone there|are you there|is anyone available))?[!?\s.]*$/i.test(lower) || /^(anyone there|are you there|is anyone available)[!?\s.]*$/i.test(lower)) {
     return finalize(
       `Hi${greetingName}! Welcome to ${config.businessName}. We specialize in ${meta.scopeSummary}. How can I help you today, would you like to book a visit, ask about pricing, or request a callback?`,
       {
@@ -1381,7 +1508,7 @@ export function buildOfflineSafetyNetReply(
   }
 
   // 14. Polite Decline / Pause (stops nagging without opting out)
-  if (/^(no|no thanks|no thank you|nope|not right now|never\s*mind|i'?m good|all good|we'?re good|maybe later|already took care of it|already fixed)[!.\s]*$/i.test(lower)) {
+  if (/^(no|no thanks|no thank you|nope|not right now|never\s*mind|i(?:'?m|\s+am)\s+good|all good|we'?re good|maybe later|already took care of it|already fixed(?:\s+it)?)[!.\s,]*$/i.test(lower) || /\b(already fixed it|already took care of it|i(?:'?m|\s+am)\s+good,?\s+already|no longer need)\b/i.test(lower)) {
     return finalize(
       `No problem at all${greetingName}. Reach out by text or call ${config.phone || 'our front desk'} anytime if you ever need help with your ${meta.noun}.`,
       {

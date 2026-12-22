@@ -20,6 +20,7 @@ import { AdminAnalyticsView } from './components/AdminAnalyticsView';
 import { BusinessSetup } from './components/BusinessSetup';
 import { CalendarBookingModal } from './components/CalendarBookingModal';
 import { CommandCenter } from './components/CommandCenter';
+import { LandingView } from './components/LandingView';
 import { PlansBillingView } from './components/PlansBillingView';
 import { SharedInbox } from './components/SharedInbox';
 import { SmsSimulator } from './components/SmsSimulator';
@@ -202,6 +203,12 @@ function ReplyFlowWorkspace() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [enteredSamplePreview, setEnteredSamplePreview] = useState(false);
+  const [isStripeReturning] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('stripe_session_id') || params.get('stripe_canceled'));
+  });
   const [subscription, setSubscription] = useState<SubscriptionState>(DEFAULT_SUBSCRIPTION);
   const [hadCloudSubscription, setHadCloudSubscription] = useState(false);
   const [upgradeBannerReason, setUpgradeBannerReason] = useState<string | null>(null);
@@ -513,8 +520,9 @@ function ReplyFlowWorkspace() {
     setActiveInboxId(initial[0]?.id || '');
     setSyncLogs([]);
     setEngineMode('rules');
+    setEnteredSamplePreview(false);
     if (activeTab === 'analytics') setActiveTab('command');
-    setStatusBanner('Signed out; read-only sample preview active');
+    setStatusBanner('Signed out');
   };
 
   const handleVerifyLiveSubscriptionWrite = async () => {
@@ -2257,6 +2265,21 @@ function ReplyFlowWorkspace() {
   const activePlanLabel =
     activeTier === 'preview' ? 'Sample Preview' : `${PLAN_DEFINITIONS[activeTier].name} Plan`;
 
+  if (authReady && !user && !enteredSamplePreview && !isStripeReturning) {
+    return (
+      <LandingView
+        onGoogleSignIn={handleGoogleSignIn}
+        onExploreSample={() => setEnteredSamplePreview(true)}
+        onSelectPlanAndSignIn={async (tier) => {
+          setPreferredTier(tier);
+          setActiveTab('billing');
+          await handleGoogleSignIn();
+        }}
+        authError={authError}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Required Demo Key Quota Exceeded Banner */}
@@ -2507,13 +2530,24 @@ function ReplyFlowWorkspace() {
                     <strong className="text-white">Read-Only Sample Preview:</strong> Browse the sample dashboard below, then sign in and complete the $299 onboarding checkout to unlock live simulations, AI texting, and Cloud CRM syncing.
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('billing')}
-                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  View Plans &amp; Activate
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!user && (
+                    <button
+                      type="button"
+                      onClick={() => setEnteredSamplePreview(false)}
+                      className="px-3 py-2 rounded-lg text-xs font-medium bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Back to Overview
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('billing')}
+                    className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    View Plans &amp; Activate
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2552,6 +2586,7 @@ function ReplyFlowWorkspace() {
             {activeTab === 'command' && (
               <CommandCenter
                 leads={leads}
+                businessName={config.businessName}
                 autoResumeMinutes={autoResumeMinutes}
                 statusBanner={statusBanner}
                 isPreviewMode={isPreviewMode}
@@ -2571,6 +2606,7 @@ function ReplyFlowWorkspace() {
                   setActiveTab('inbox');
                 }}
                 onRequireUpgrade={requireUpgrade}
+                onNotify={setStatusBanner}
               />
             )}
 
@@ -2584,12 +2620,14 @@ function ReplyFlowWorkspace() {
                   tierCaps.allowTwilioProvisioning ? config.twilioConfig?.phoneNumber || '' : ''
                 }
                 tenDlcStatus={config.twilioConfig?.tenDlcStatus}
+                businessKey={config.id || industry}
                 businessName={config.businessName}
                 hoursLabel={config.hoursLabel}
                 address={config.address}
                 isPreviewMode={isPreviewMode}
                 allowCrmPush={tierCaps.allowedCrms.length > 0}
                 allowCalendarSync={tierCaps.allowCalendarSync}
+                onNotify={setStatusBanner}
                 onSelectThread={setActiveInboxId}
                 onToggleHumanControl={handleToggleHumanControl}
                 onChangeAutoResume={handleChangeAutoResume}

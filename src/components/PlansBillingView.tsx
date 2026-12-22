@@ -550,40 +550,53 @@ export function PlansBillingView({
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="billing-name" className="block text-xs text-slate-400 mb-1.5">
-                  Business / Cardholder Name
-                </label>
-                <input
-                  id="billing-name"
-                  type="text"
-                  value={billingName}
-                  onChange={(e) => setBillingName(e.target.value)}
-                  placeholder="Alex Mercer / Front Range Auto"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+              {isAdminUser || stripeStatus?.mode !== 'live' ? (
+                <>
+                  <div>
+                    <label htmlFor="billing-name" className="block text-xs text-slate-400 mb-1.5">
+                      Business / Cardholder Name
+                    </label>
+                    <input
+                      id="billing-name"
+                      type="text"
+                      value={billingName}
+                      onChange={(e) => setBillingName(e.target.value)}
+                      placeholder="Alex Mercer / Front Range Auto"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
 
-              <div>
-                <label htmlFor="billing-card4" className="block text-xs text-slate-400 mb-1.5">
-                  Card Ending Digits (4 digits)
-                </label>
-                <input
-                  id="billing-card4"
-                  type="text"
-                  maxLength={4}
-                  value={cardLast4}
-                  onChange={(e) => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="4242"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 font-mono text-sm text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+                  <div>
+                    <label htmlFor="billing-card4" className="block text-xs text-slate-400 mb-1.5">
+                      Card Ending Digits (4 digits)
+                    </label>
+                    <input
+                      id="billing-card4"
+                      type="text"
+                      maxLength={4}
+                      value={cardLast4}
+                      onChange={(e) => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="4242"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 font-mono text-sm text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
 
-              <div className="sm:col-span-2 text-xs text-slate-400 leading-relaxed">
-                {subscription.onboardingPaid
-                  ? 'Your $299 onboarding fee is already satisfied. Switching plans immediately re-issues your server entitlement token and updates database rules.'
-                  : 'Completing checkout activates your verified account immediately and records your one-time $299 onboarding receipt.'}
-              </div>
+                  <div className="sm:col-span-2 text-xs text-slate-400 leading-relaxed">
+                    {subscription.onboardingPaid
+                      ? 'Your $299 onboarding fee is already satisfied. Switching plans immediately re-issues your server entitlement token and updates database rules.'
+                      : 'Completing checkout activates your verified account immediately and records your one-time $299 onboarding receipt.'}
+                  </div>
+                </>
+              ) : (
+                <div className="sm:col-span-2 text-xs text-slate-300 leading-relaxed bg-slate-950 border border-slate-800 rounded-lg p-3.5">
+                  Payment details are entered securely on Stripe&apos;s hosted checkout page. Click{' '}
+                  <strong className="text-white">Checkout with Stripe (Live)</strong> to subscribe to{' '}
+                  <strong className="text-white">{targetPlan.name}</strong>
+                  {subscription.onboardingPaid
+                    ? ' (your one-time onboarding fee is already paid).'
+                    : ` (+ $${ONBOARDING_FEE_USD} one-time onboarding).`}
+                </div>
+              )}
 
               {feedback && (
                 <div
@@ -705,20 +718,22 @@ export function PlansBillingView({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  disabled={isSubmitting || isSamePlan}
-                  onClick={() => void handleConfirmCheckout()}
-                  className="w-full py-2.5 px-4 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  {isSubmitting
-                    ? 'Verifying & Signing Entitlement...'
-                    : isSamePlan
-                    ? `${targetPlan.name} Already Active`
-                    : subscription.onboardingPaid
-                    ? `Switch to ${targetPlan.name} (Demo · $${targetPlan.monthlyPriceUsd}/mo)`
-                    : `Demo Activate ${targetPlan.name} ($${totalDueTodayUsd})`}
-                </button>
+                {(isAdminUser || !stripeStatus?.configured || stripeStatus.mode !== 'live') && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting || isSamePlan}
+                    onClick={() => void handleConfirmCheckout()}
+                    className="w-full py-2.5 px-4 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {isSubmitting
+                      ? 'Verifying & Signing Entitlement...'
+                      : isSamePlan
+                      ? `${targetPlan.name} Already Active`
+                      : subscription.onboardingPaid
+                      ? `Switch to ${targetPlan.name} (Demo · $${targetPlan.monthlyPriceUsd}/mo)`
+                      : `Demo Activate ${targetPlan.name} ($${totalDueTodayUsd})`}
+                  </button>
+                )}
               </div>
             </div>
           </div>

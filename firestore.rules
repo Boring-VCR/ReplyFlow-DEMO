@@ -561,7 +561,6 @@ service cloud.firestore {
             'updatedAt'
           ])) ||
           (existing().optedOut == true && incoming().diff(existing()).affectedKeys().hasOnly([
-            'optedOut',
             'humanLocked',
             'handoffNote',
             'lastCrmSyncStatus',

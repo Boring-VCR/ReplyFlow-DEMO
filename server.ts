@@ -1,5 +1,6 @@
-import 'dotenv/config';
 import crypto from 'crypto';
+import dotenv from 'dotenv';
+import dns from 'dns/promises';
 import express from 'express';
 import fs from 'fs';
 import net from 'net';
@@ -8,11 +9,33 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { ONBOARDING_FEE_USD, PLAN_DEFINITIONS } from './src/data/plans';
 import { INDUSTRY_PRESETS, normalizeIndustry, TWILIO_TRIAL_SMS_TEMPLATES } from './src/data/presets';
-import { buildOfflineSafetyNetReply, checkHardCompliance } from './src/utils/frontDeskEngine';
+import { buildOfflineSafetyNetReply, checkHardCompliance, isOptOutMessage } from './src/utils/frontDeskEngine';
 import { IndustryKey, PaidTier, SimState, TwilioWebhookEvent } from './src/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const projectRootDir = fs.existsSync(path.resolve(__dirname, 'package.json'))
+  ? __dirname
+  : path.resolve(__dirname, '..');
+
+const loadedEnvFiles: string[] = [];
+const envSearchDirs = Array.from(new Set([projectRootDir, process.cwd()]));
+for (const dir of envSearchDirs) {
+  for (const filename of ['.env.local', '.env']) {
+    const fullPath = path.join(dir, filename);
+    if (fs.existsSync(fullPath)) {
+      const result = dotenv.config({ path: fullPath, override: false });
+      if (!result.error) {
+        loadedEnvFiles.push(path.relative(process.cwd(), fullPath) || filename);
+      }
+    }
+  }
+}
+
+const accidentalEnvTxtPath = envSearchDirs
+  .map((dir) => path.join(dir, '.env.txt'))
+  .find((p) => fs.existsSync(p));
 
 const PORT = 3000;
 const app = express();
@@ -23,7 +46,9 @@ app.use(express.json({ limit: '1mb' }));
 
 let firebaseApiKey = '';
 try {
-  const fbPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  const localFbPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  const parentFbPath = path.resolve(__dirname, '..', 'firebase-applet-config.json');
+  const fbPath = fs.existsSync(localFbPath) ? localFbPath : parentFbPath;
   if (fs.existsSync(fbPath)) {
     const parsed = JSON.parse(fs.readFileSync(fbPath, 'utf-8')) as { apiKey?: string };
     firebaseApiKey = parsed.apiKey || '';
@@ -32,8 +57,12 @@ try {
   firebaseApiKey = '';
 }
 
+const REPLYFLOW_STATE_DIR =
+  process.env.REPLYFLOW_STATE_DIR?.trim() || path.resolve(process.cwd(), '.data');
+const REPLYFLOW_STATE_FILE = path.join(REPLYFLOW_STATE_DIR, 'replyflow-state.json');
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = cleanSecretValue(process.env.GEMINI_API_KEY);
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
@@ -76,14 +105,31 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
   return false;
 }
 
-function validateSafeHttpsUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; error: string } {
+async function validateSafeHttpsUrl(rawUrl: string): Promise<{ ok: true; url: URL } | { ok: false; error: string }> {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') {
       return { ok: false, error: 'CRM endpoint URL must use HTTPS.' };
     }
-    if (!parsed.hostname || isPrivateOrBlockedHost(parsed.hostname)) {
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+    if (!hostname || isPrivateOrBlockedHost(hostname)) {
       return { ok: false, error: 'Target hostname is not permitted for outbound CRM relay.' };
+    }
+    if (net.isIP(hostname) === 0) {
+      let addresses: Array<{ address: string }>;
+      try {
+        addresses = await dns.lookup(hostname, { all: true, verbatim: true });
+      } catch {
+        return { ok: false, error: 'Could not verify CRM endpoint hostname.' };
+      }
+      if (!addresses.length) {
+        return { ok: false, error: 'CRM endpoint hostname did not resolve to a valid address.' };
+      }
+      for (const addr of addresses) {
+        if (isPrivateOrBlockedHost(addr.address)) {
+          return { ok: false, error: 'Target hostname resolves to a restricted network address.' };
+        }
+      }
     }
     return { ok: true, url: parsed };
   } catch {
@@ -196,6 +242,7 @@ const subscriptionLedger = new Map<string, ServerSubscriptionRecord>();
 const canceledLedgerByUid = new Map<string, ServerCanceledRecord>();
 const minTokenVersionByUid = new Map<string, number>();
 const adminPreviewOverrideUids = new Set<string>();
+const onboardedUids = new Set<string>();
 
 function signEntitlementToken(payload: SignedEntitlementPayload): string {
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
@@ -300,6 +347,7 @@ function issueAdminDemoRecord(
   canceledLedgerByUid.delete(uid);
   minTokenVersionByUid.set(uid, nextVersion);
   subscriptionLedger.set(uid, record);
+  persistStateNow();
   return record;
 }
 
@@ -470,6 +518,7 @@ app.post('/api/admin/demo-tier', async (req, res) => {
     canceledLedgerByUid.delete(authUser.uid);
     adminPreviewOverrideUids.add(authUser.uid);
     minTokenVersionByUid.set(authUser.uid, prevVersion + 1);
+    persistStateNow();
     res.json({
       tier: 'preview',
       onboardingPaid: false,
@@ -539,6 +588,10 @@ app.post('/api/billing/verify', async (req, res) => {
       activatedAtMs: verified.iat,
       isAdminDemo,
     });
+    if (!isAdminDemo) {
+      onboardedUids.add(authUser.uid);
+    }
+    persistStateNow();
   }
 
   res.json({
@@ -553,6 +606,14 @@ app.post('/api/billing/checkout', async (req, res) => {
   const authUser = await verifyFirebaseUser(req.headers.authorization);
   if (!authUser) {
     res.status(401).json({ error: 'Sign in with Google before completing subscription checkout.' });
+    return;
+  }
+
+  const liveStripe = getStripeConfig();
+  if (liveStripe && liveStripe.mode === 'live' && !authUser.isAdmin) {
+    res.status(403).json({
+      error: 'Live Stripe billing is active. Please complete checkout securely through Stripe.',
+    });
     return;
   }
 
@@ -584,7 +645,10 @@ app.post('/api/billing/checkout', async (req, res) => {
   const prevCanceled = canceledLedgerByUid.get(authUser.uid);
   const verifiedPrev = verifyEntitlementToken(body.currentEntitlementToken, authUser.uid);
   const alreadyOnboarded = Boolean(
-    existingRecord?.onboardingPaid || verifiedPrev?.onboardingPaid || prevCanceled?.onboardingPaid
+    onboardedUids.has(authUser.uid) ||
+      existingRecord?.onboardingPaid ||
+      verifiedPrev?.onboardingPaid ||
+      prevCanceled?.onboardingPaid
   );
 
   const plan = PLAN_DEFINITIONS[targetTier];
@@ -628,6 +692,8 @@ app.post('/api/billing/checkout', async (req, res) => {
   canceledLedgerByUid.delete(authUser.uid);
   minTokenVersionByUid.set(authUser.uid, nextVersion);
   subscriptionLedger.set(authUser.uid, record);
+  onboardedUids.add(authUser.uid);
+  persistStateNow();
 
   res.json({
     tier: record.tier,
@@ -722,6 +788,7 @@ app.post('/api/billing/cancel', async (req, res) => {
   adminPreviewOverrideUids.delete(authUser.uid);
   minTokenVersionByUid.set(authUser.uid, nextVersion);
   canceledLedgerByUid.set(authUser.uid, canceledRecord);
+  persistStateNow();
 
   res.json({
     tier: canceledRecord.tier,
@@ -755,13 +822,26 @@ function getStripeConfig(): {
   mode: 'test' | 'live';
 } | null {
   const secretKey = cleanSecretValue(process.env.STRIPE_SECRET_KEY);
-  if (!secretKey || !/^sk_(test|live)_/.test(secretKey)) return null;
+  if (!secretKey || !/^(sk|rk)_(test|live)_/.test(secretKey)) return null;
   const webhookSecret = cleanSecretValue(process.env.STRIPE_WEBHOOK_SECRET);
   return {
     secretKey,
     webhookSecret,
-    mode: secretKey.startsWith('sk_live_') ? 'live' : 'test',
+    mode: /^(sk|rk)_live_/.test(secretKey) ? 'live' : 'test',
   };
+}
+
+function classifyStripeKey(raw: string | undefined): string {
+  const val = cleanSecretValue(raw);
+  if (!val) return 'missing';
+  if (val.startsWith('sk_test_')) return 'sk_test';
+  if (val.startsWith('sk_live_')) return 'sk_live';
+  if (val.startsWith('rk_test_')) return 'rk_test';
+  if (val.startsWith('rk_live_')) return 'rk_live';
+  if (val.startsWith('pk_test_')) return 'pk_test';
+  if (val.startsWith('pk_live_')) return 'pk_live';
+  if (val.startsWith('whsec_')) return 'whsec';
+  return 'unrecognized';
 }
 
 function getStripePriceId(tier: PaidTier): string | null {
@@ -890,6 +970,8 @@ function activatePaidStripeEntitlement(params: {
   canceledLedgerByUid.delete(uid);
   minTokenVersionByUid.set(uid, nextVersion);
   subscriptionLedger.set(uid, record);
+  onboardedUids.add(uid);
+  persistStateNow();
   return record;
 }
 
@@ -923,6 +1005,7 @@ function cancelStripeEntitlement(uid: string, reason: string) {
   adminPreviewOverrideUids.delete(uid);
   minTokenVersionByUid.set(uid, nextVersion);
   canceledLedgerByUid.set(uid, canceledRecord);
+  persistStateNow();
 }
 
 app.get('/api/billing/stripe/status', async (req, res) => {
@@ -932,6 +1015,8 @@ app.get('/api/billing/stripe/status', async (req, res) => {
     configured: Boolean(stripeCfg),
     webhookConfigured: Boolean(stripeCfg?.webhookSecret),
     mode: stripeCfg?.mode || null,
+    keyFormat: classifyStripeKey(process.env.STRIPE_SECRET_KEY),
+    webhookFormat: classifyStripeKey(process.env.STRIPE_WEBHOOK_SECRET),
     webhookUrl: `${baseUrl}/api/billing/stripe/webhook`,
   });
 });
@@ -963,7 +1048,10 @@ app.post('/api/billing/stripe/checkout-session', async (req, res) => {
   const prevCanceled = canceledLedgerByUid.get(authUser.uid);
   const verifiedPrev = verifyEntitlementToken(body?.currentEntitlementToken, authUser.uid);
   const alreadyOnboarded = Boolean(
-    existingRecord?.onboardingPaid || verifiedPrev?.onboardingPaid || prevCanceled?.onboardingPaid
+    onboardedUids.has(authUser.uid) ||
+      existingRecord?.onboardingPaid ||
+      verifiedPrev?.onboardingPaid ||
+      prevCanceled?.onboardingPaid
   );
 
   const baseUrl = getPublicBaseUrl(req);
@@ -994,6 +1082,7 @@ app.post('/api/billing/stripe/checkout-session', async (req, res) => {
     entries.push(['line_items[0][price_data][unit_amount]', String(plan.monthlyPriceCents)]);
     entries.push(['line_items[0][price_data][recurring][interval]', 'month']);
     entries.push(['line_items[0][price_data][product_data][name]', `ReplyFlow ${plan.name} Plan`]);
+    entries.push(['line_items[0][price_data][product_data][tax_code]', 'txcd_10103001']);
     entries.push(['line_items[0][quantity]', '1']);
   }
 
@@ -1006,6 +1095,7 @@ app.post('/api/billing/stripe/checkout-session', async (req, res) => {
       entries.push(['line_items[1][price_data][currency]', 'usd']);
       entries.push(['line_items[1][price_data][unit_amount]', String(ONBOARDING_FEE_USD * 100)]);
       entries.push(['line_items[1][price_data][product_data][name]', 'ReplyFlow One-Time Onboarding']);
+      entries.push(['line_items[1][price_data][product_data][tax_code]', 'txcd_10103001']);
       entries.push(['line_items[1][quantity]', '1']);
     }
   }
@@ -1130,6 +1220,7 @@ app.post('/api/billing/stripe/portal-session', async (req, res) => {
       customerId = lookupRes.data.data[0].id;
       stripeCustomerByUid.set(authUser.uid, customerId);
       stripeUidByCustomer.set(customerId, authUser.uid);
+      persistStateNow();
     }
   }
   if (!customerId) {
@@ -1186,6 +1277,8 @@ app.post('/api/billing/stripe/webhook', (req, res) => {
         customer?: string;
         client_reference_id?: string;
         status?: string;
+        payment_status?: string;
+        next_payment_attempt?: number | null;
         metadata?: { uid?: string; tier?: string };
         customer_details?: { name?: string };
       };
@@ -1208,6 +1301,7 @@ app.post('/api/billing/stripe/webhook', (req, res) => {
       const first = processedStripeEventIds.values().next().value;
       if (first) processedStripeEventIds.delete(first);
     }
+    persistStateNow();
   }
 
   const obj = event.data?.object;
@@ -1225,13 +1319,20 @@ app.post('/api/billing/stripe/webhook', (req, res) => {
         : subscriptionLedger.get(uid)?.tier || 'growth';
 
     if (event.type === 'checkout.session.completed') {
-      activatePaidStripeEntitlement({
-        uid,
-        tier: resolvedTier,
-        receiptId: `stripe_${obj?.id || event.id || Date.now()}`,
-        customerId,
-        billingName: obj?.customer_details?.name,
-      });
+      const isPaid =
+        obj?.payment_status !== 'unpaid' &&
+        (obj?.payment_status === 'paid' ||
+          obj?.payment_status === 'no_payment_required' ||
+          obj?.status === 'complete');
+      if (isPaid) {
+        activatePaidStripeEntitlement({
+          uid,
+          tier: resolvedTier,
+          receiptId: `stripe_${obj?.id || event.id || Date.now()}`,
+          customerId,
+          billingName: obj?.customer_details?.name,
+        });
+      }
     } else if (event.type === 'customer.subscription.updated') {
       if (obj?.status === 'active' || obj?.status === 'trialing') {
         activatePaidStripeEntitlement({
@@ -1246,7 +1347,10 @@ app.post('/api/billing/stripe/webhook', (req, res) => {
     } else if (event.type === 'customer.subscription.deleted') {
       cancelStripeEntitlement(uid, 'Stripe subscription canceled');
     } else if (event.type === 'invoice.payment_failed') {
-      cancelStripeEntitlement(uid, 'Stripe invoice payment failed');
+      // Only revoke access once Stripe finishes retrying (no next_payment_attempt scheduled)
+      if (obj?.next_payment_attempt == null) {
+        cancelStripeEntitlement(uid, 'Stripe invoice payment failed');
+      }
     }
   }
 
@@ -1285,6 +1389,158 @@ interface FrontDeskRequestBody {
     label: string;
     isClosedDay: boolean;
   } | null;
+}
+
+function buildFrontDeskPrompt(params: {
+  persona: string;
+  businessName: string;
+  afterHoursMode: boolean;
+  address: string;
+  phone: string;
+  website: string;
+  hoursLabel: string;
+  slots: string[];
+  brain: {
+    services: string;
+    pricingPolicy: string;
+    inspectionsTurnaround: string;
+    dropoffAccess: string;
+    warrantiesInsurance: string;
+    escalationSafety: string;
+  };
+  currentState: {
+    issue?: string | null;
+    detail?: string | null;
+    timePref?: string | null;
+    callbackPhone?: string | null;
+  };
+  threadHistory: Array<{ sender: string; text: string }>;
+  userText: string;
+  resolvedDateHint?: { label: string; isClosedDay: boolean } | null;
+}): { systemInstruction: string; promptInput: string } {
+  const {
+    persona,
+    businessName,
+    afterHoursMode,
+    address,
+    phone,
+    website,
+    hoursLabel,
+    slots,
+    brain: b,
+    currentState,
+    threadHistory,
+    userText,
+    resolvedDateHint,
+  } = params;
+
+  const todayIso = new Date().toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
+  const systemInstruction = [
+    `You are ${persona}, a warm, concise, reliable front-desk SMS teammate at ${businessName}.`,
+    `Today is ${todayIso}. Clock mode: ${afterHoursMode ? 'AFTER HOURS (currently closed)' : 'BUSINESS HOURS (currently open)'}.`,
+    `Address & Service Area: ${address}`,
+    `Phone: ${phone} | Website: ${website}`,
+    `Operating Hours & Closed Days: ${hoursLabel}`,
+    ``,
+    `KNOWLEDGE BASE:`,
+    `1. Services, Specialties & Exclusions: ${b.services}`,
+    `2. Pricing Policy & Listed Flat Rates: ${b.pricingPolicy}`,
+    `3. Inspections, Quotes & Turnaround Times: ${b.inspectionsTurnaround}`,
+    `4. Drop-Off, Property Access & Key Box: ${b.dropoffAccess}`,
+    `5. Loaners, Shuttles, Warranties & Insurance: ${b.warrantiesInsurance}`,
+    `6. Escalation & Safety Triage Rules: ${b.escalationSafety}`,
+    ``,
+    `CRITICAL FRONT-DESK RULES:`,
+    `1. Sound like a genuine human front-desk teammate texting. NEVER use em-dashes or double-hyphens (--). Use natural periods, commas, or question marks instead.`,
+    `2. NEVER re-introduce yourself ("this is ${persona}...") after the opening greeting message.`,
+    `3. Remember everything the customer already said in the thread (vehicle, roof issue, preferred time, callback request) and build on it naturally.`,
+    `4. If the customer describes a safety hazard (e.g., vehicle violently shaking, brake failure, overheating, smoke, flashing check-engine light, active ceiling leak, gas smell, downed wires, severe dental swelling/bleeding, or post-treatment reaction), immediately give calm safety advice first, set hotLead=true and escalateToHuman=true, and ask for key details so the team can jump on it.`,
+    `5. Answer service availability, inspection types, drop-off/key-box instructions, loaner/shuttle/insurance/warranty/cancellation policies, and LISTED flat-rate prices directly from the knowledge base.`,
+    `6. NEVER give custom repair or roof replacement quotes over text without an inspection. Explain why briefly, share any relevant listed rate, and offer an inspection slot or advisor callback.`,
+    `7. For scheduling: if the customer asks for a specific date (like "on the 14th" or "next Tuesday"), check if it's a closed day (Sunday). If closed, let them know and offer Monday; if open, offer 2 concrete times (e.g. ${slots[0]} or ${slots[2] || slots[1]}) on that date. Only set slotSecured=true once they pick/confirm an actual day AND time.`,
+    `8. For active job status checks ("status of my car/roof"), explain warmly that you're at the front desk text line without the live shop board pulled up and are flagging their advisor/coordinator to text or call right back with an update.`,
+    `9. Treat a standalone "Cancel" message as an appointment cancellation request (never an SMS unsubscribe).`,
+    `10. Stay strictly within ${businessName} customer service (politely deflect off-topic trivia/requests and other industries). Keep SMS replies concise (1 to 3 sentences).`,
+    `11. Set routingDestination (e.g. "Senior Service Advisor · Critical Safety Dispatch", "Service Advisor · Callback Queue", "Scheduling Desk", "Claims & Warranty Coordinator", "Front-Desk Concierge"), urgencyLevel ("Critical Safety" | "Priority" | "Standard"), policyMatched (exact business policy applied), and a 1-line intakeNote summarizing key facts documented.`,
+  ].join('\n');
+
+  const historyLines = (threadHistory || [])
+    .slice(-12)
+    .map((m) => `${m.sender}: ${m.text}`)
+    .join('\n');
+
+  const promptInput = [
+    `Previously extracted lead state:`,
+    `- Issue: ${currentState?.issue || 'None yet'}`,
+    `- Vehicle / Asset: ${currentState?.detail || 'Not specified'}`,
+    `- Time Preference: ${currentState?.timePref || 'None yet'}`,
+    `- Callback Phone: ${currentState?.callbackPhone || 'Primary'}`,
+    resolvedDateHint
+      ? `- Date Hint for latest text: "${resolvedDateHint.label}" (${resolvedDateHint.isClosedDay ? 'CLOSED DAY - Sunday' : 'Open business day'})`
+      : '',
+    ``,
+    `Recent SMS Thread:`,
+    historyLines,
+    `customer: ${userText.trim()}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { systemInstruction, promptInput };
+}
+
+const FRONTDESK_RESPONSE_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    reply: { type: 'string' as const },
+    customerName: { type: 'string' as const },
+    issue: { type: 'string' as const },
+    vehicleOrDetail: { type: 'string' as const },
+    serviceAddress: { type: 'string' as const },
+    insuranceOrWarranty: { type: 'string' as const },
+    timePreference: { type: 'string' as const },
+    callbackPhone: { type: 'string' as const },
+    routingDestination: { type: 'string' as const },
+    urgencyLevel: { type: 'string' as const },
+    policyMatched: { type: 'string' as const },
+    intakeNote: { type: 'string' as const },
+    hotLead: { type: 'boolean' as const },
+    escalateToHuman: { type: 'boolean' as const },
+    slotSecured: { type: 'boolean' as const },
+  },
+  required: [
+    'reply',
+    'issue',
+    'vehicleOrDetail',
+    'timePreference',
+    'callbackPhone',
+    'routingDestination',
+    'urgencyLevel',
+    'policyMatched',
+    'intakeNote',
+    'hotLead',
+    'escalateToHuman',
+    'slotSecured',
+  ],
+};
+
+function computeBasicDateHint(text: string): { label: string; isClosedDay: boolean } | null {
+  const lower = text.toLowerCase();
+  if (/\bsunday\b|\bsun\b/.test(lower)) {
+    return { label: 'Sunday', isClosedDay: true };
+  }
+  const dayMatch = lower.match(/\b(monday|tuesday|wednesday|thursday|friday|saturday)\b/);
+  if (dayMatch) {
+    const dayName = dayMatch[1][0].toUpperCase() + dayMatch[1].slice(1);
+    return { label: dayName, isClosedDay: false };
+  }
+  return null;
 }
 
 app.post('/api/frontdesk', async (req, res) => {
@@ -1348,62 +1604,21 @@ app.post('/api/frontdesk', async (req, res) => {
     : ['8:30 AM', '10:00 AM', '1:30 PM', '3:30 PM'];
   const b = plan.allowCustomBrain && body.config?.brain ? body.config.brain : presetFallback.brain;
 
-  const todayIso = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
+  const { systemInstruction, promptInput } = buildFrontDeskPrompt({
+    persona,
+    businessName,
+    afterHoursMode: body.afterHoursMode,
+    address: safeAddress,
+    phone: safePhone,
+    website: safeWebsite,
+    hoursLabel: safeHoursLabel,
+    slots,
+    brain: b,
+    currentState: body.currentState || {},
+    threadHistory: body.threadHistory || [],
+    userText: body.userText,
+    resolvedDateHint: body.resolvedDateHint,
   });
-
-  const systemInstruction = [
-    `You are ${persona}, a warm, concise, reliable front-desk SMS teammate at ${businessName}.`,
-    `Today is ${todayIso}. Clock mode: ${body.afterHoursMode ? 'AFTER HOURS (currently closed)' : 'BUSINESS HOURS (currently open)'}.`,
-    `Address & Service Area: ${safeAddress}`,
-    `Phone: ${safePhone} | Website: ${safeWebsite}`,
-    `Operating Hours & Closed Days: ${safeHoursLabel}`,
-    ``,
-    `KNOWLEDGE BASE:`,
-    `1. Services, Specialties & Exclusions: ${b.services}`,
-    `2. Pricing Policy & Listed Flat Rates: ${b.pricingPolicy}`,
-    `3. Inspections, Quotes & Turnaround Times: ${b.inspectionsTurnaround}`,
-    `4. Drop-Off, Property Access & Key Box: ${b.dropoffAccess}`,
-    `5. Loaners, Shuttles, Warranties & Insurance: ${b.warrantiesInsurance}`,
-    `6. Escalation & Safety Triage Rules: ${b.escalationSafety}`,
-    ``,
-    `CRITICAL FRONT-DESK RULES:`,
-    `1. Sound like a genuine human front-desk teammate texting. NEVER use em-dashes or double-hyphens (--). Use natural periods, commas, or question marks instead.`,
-    `2. NEVER re-introduce yourself ("this is ${persona}...") after the opening greeting message.`,
-    `3. Remember everything the customer already said in the thread (vehicle, roof issue, preferred time, callback request) and build on it naturally.`,
-    `4. If the customer describes a safety hazard (e.g., vehicle violently shaking, brake failure, overheating, smoke, flashing check-engine light, active ceiling leak, or downed wires), immediately give calm safety advice first (pull over safely / stay clear of wet ceiling), set hotLead=true and escalateToHuman=true, and ask for key details so the team can jump on it.`,
-    `5. Answer service availability, inspection types, drop-off/key-box instructions, loaner/shuttle/insurance/warranty policies, and LISTED flat-rate prices directly from the knowledge base.`,
-    `6. NEVER give custom repair or roof replacement quotes over text without an inspection. Explain why briefly, share any relevant listed rate, and offer an inspection slot or advisor callback.`,
-    `7. For scheduling: if the customer asks for a specific date (like "on the 14th" or "next Tuesday"), check if it's a closed day (Sunday). If closed, let them know and offer Monday; if open, offer 2 concrete times (e.g. ${slots[0]} or ${slots[2] || slots[1]}) on that date. Only set slotSecured=true once they pick/confirm an actual day AND time.`,
-    `8. For active job status checks ("status of my car/roof"), explain warmly that you're at the front desk text line without the live shop board pulled up and are flagging their advisor/coordinator to text or call right back with an update.`,
-    `9. Stay strictly within ${businessName} customer service (politely deflect off-topic trivia/requests). Keep SMS replies concise (1 to 3 sentences).`,
-    `10. Set routingDestination (e.g. "Senior Service Advisor · Critical Safety Dispatch", "Service Advisor · Callback Queue", "Scheduling Desk", "Claims & Warranty Coordinator", "Front-Desk Concierge"), urgencyLevel ("Critical Safety" | "Priority" | "Standard"), policyMatched (exact business policy applied), and a 1-line intakeNote summarizing key facts documented.`,
-  ].join('\n');
-
-  const historyLines = (body.threadHistory || [])
-    .slice(-12)
-    .map((m) => `${m.sender}: ${m.text}`)
-    .join('\n');
-
-  const promptInput = [
-    `Previously extracted lead state:`,
-    `- Issue: ${body.currentState?.issue || 'None yet'}`,
-    `- Vehicle / Asset: ${body.currentState?.detail || 'Not specified'}`,
-    `- Time Preference: ${body.currentState?.timePref || 'None yet'}`,
-    `- Callback Phone: ${body.currentState?.callbackPhone || 'Primary'}`,
-    body.resolvedDateHint
-      ? `- Date Hint for latest text: "${body.resolvedDateHint.label}" (${body.resolvedDateHint.isClosedDay ? 'CLOSED DAY - Sunday' : 'Open business day'})`
-      : '',
-    ``,
-    `Recent SMS Thread:`,
-    historyLines,
-    `customer: ${body.userText.trim()}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
 
   try {
     const interaction = await ai.interactions.create({
@@ -1417,40 +1632,7 @@ app.post('/api/frontdesk', async (req, res) => {
       response_format: {
         type: 'text',
         mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            reply: { type: 'string' },
-            customerName: { type: 'string' },
-            issue: { type: 'string' },
-            vehicleOrDetail: { type: 'string' },
-            serviceAddress: { type: 'string' },
-            insuranceOrWarranty: { type: 'string' },
-            timePreference: { type: 'string' },
-            callbackPhone: { type: 'string' },
-            routingDestination: { type: 'string' },
-            urgencyLevel: { type: 'string' },
-            policyMatched: { type: 'string' },
-            intakeNote: { type: 'string' },
-            hotLead: { type: 'boolean' },
-            escalateToHuman: { type: 'boolean' },
-            slotSecured: { type: 'boolean' },
-          },
-          required: [
-            'reply',
-            'issue',
-            'vehicleOrDetail',
-            'timePreference',
-            'callbackPhone',
-            'routingDestination',
-            'urgencyLevel',
-            'policyMatched',
-            'intakeNote',
-            'hotLead',
-            'escalateToHuman',
-            'slotSecured',
-          ],
-        },
+        schema: FRONTDESK_RESPONSE_SCHEMA,
       },
     });
 
@@ -1678,7 +1860,7 @@ app.post('/api/crm/sync', async (req, res) => {
     return;
   }
 
-  const urlCheck = validateSafeHttpsUrl(targetUrl);
+  const urlCheck = await validateSafeHttpsUrl(targetUrl);
   if (!urlCheck.ok) {
     res.status(400).json({ ok: false, status: 400, message: urlCheck.error });
     return;
@@ -1701,8 +1883,18 @@ app.post('/api/crm/sync', async (req, res) => {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
+      redirect: 'manual',
       signal: controller.signal,
     });
+
+    if (crmRes.status >= 300 && crmRes.status < 400) {
+      res.status(502).json({
+        ok: false,
+        status: crmRes.status,
+        message: `${body.provider} endpoint returned a redirect (HTTP ${crmRes.status}), which was blocked for security. Use the final HTTPS endpoint URL directly.`,
+      });
+      return;
+    }
 
     const ok = crmRes.ok;
     res.status(ok ? 200 : 502).json({
@@ -1770,9 +1962,164 @@ interface ScopedTwilioEvent {
 const optedOutPhones = new Set<string>();
 const twilioRoutesByPhone = new Map<string, TwilioRouteEntry>();
 const twilioPhoneOwnerSid = new Map<string, string>();
+const twilioPhoneOwnerBySid = new Map<string, string>();
 const twilioSmsSessionStates = new Map<string, SimState>();
 const liveDripQueue = new Map<string, LiveDripEntry>();
 const recentTwilioEvents: ScopedTwilioEvent[] = [];
+
+interface PersistedServerState {
+  version: number;
+  savedAtMs: number;
+  optedOutPhones: string[];
+  twilioRoutesByPhone: Array<[string, TwilioRouteEntry]>;
+  twilioPhoneOwnerSid: Array<[string, string]>;
+  twilioPhoneOwnerBySid: Array<[string, string]>;
+  twilioSmsSessionStates: Array<[string, SimState]>;
+  liveDripQueue: Array<[string, LiveDripEntry]>;
+  subscriptionLedger: Array<[string, ServerSubscriptionRecord]>;
+  canceledLedgerByUid: Array<[string, ServerCanceledRecord]>;
+  minTokenVersionByUid: Array<[string, number]>;
+  adminPreviewOverrideUids: string[];
+  stripeCustomerByUid: Array<[string, string]>;
+  stripeUidByCustomer: Array<[string, string]>;
+  onboardedUids: string[];
+  processedStripeEventIds: string[];
+}
+
+function loadPersistedState() {
+  try {
+    if (!fs.existsSync(REPLYFLOW_STATE_FILE)) return;
+    const raw = fs.readFileSync(REPLYFLOW_STATE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<PersistedServerState>;
+    if (!parsed || typeof parsed !== 'object') return;
+
+    if (Array.isArray(parsed.optedOutPhones)) {
+      for (const p of parsed.optedOutPhones) {
+        if (typeof p === 'string' && p) optedOutPhones.add(p);
+      }
+    }
+    if (Array.isArray(parsed.twilioRoutesByPhone)) {
+      for (const [k, v] of parsed.twilioRoutesByPhone) {
+        if (typeof k === 'string' && v && typeof v === 'object') twilioRoutesByPhone.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.twilioPhoneOwnerSid)) {
+      for (const [k, v] of parsed.twilioPhoneOwnerSid) {
+        if (typeof k === 'string' && typeof v === 'string') twilioPhoneOwnerSid.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.twilioPhoneOwnerBySid)) {
+      for (const [k, v] of parsed.twilioPhoneOwnerBySid) {
+        if (typeof k === 'string' && typeof v === 'string') twilioPhoneOwnerBySid.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.twilioSmsSessionStates)) {
+      for (const [k, v] of parsed.twilioSmsSessionStates) {
+        if (typeof k === 'string' && v && typeof v === 'object') twilioSmsSessionStates.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.liveDripQueue)) {
+      for (const [k, v] of parsed.liveDripQueue) {
+        if (typeof k === 'string' && v && typeof v === 'object') liveDripQueue.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.subscriptionLedger)) {
+      for (const [k, v] of parsed.subscriptionLedger) {
+        if (typeof k === 'string' && v && typeof v === 'object') subscriptionLedger.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.canceledLedgerByUid)) {
+      for (const [k, v] of parsed.canceledLedgerByUid) {
+        if (typeof k === 'string' && v && typeof v === 'object') canceledLedgerByUid.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.minTokenVersionByUid)) {
+      for (const [k, v] of parsed.minTokenVersionByUid) {
+        if (typeof k === 'string' && typeof v === 'number') minTokenVersionByUid.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.adminPreviewOverrideUids)) {
+      for (const u of parsed.adminPreviewOverrideUids) {
+        if (typeof u === 'string' && u) adminPreviewOverrideUids.add(u);
+      }
+    }
+    if (Array.isArray(parsed.stripeCustomerByUid)) {
+      for (const [k, v] of parsed.stripeCustomerByUid) {
+        if (typeof k === 'string' && typeof v === 'string') stripeCustomerByUid.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.stripeUidByCustomer)) {
+      for (const [k, v] of parsed.stripeUidByCustomer) {
+        if (typeof k === 'string' && typeof v === 'string') stripeUidByCustomer.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.onboardedUids)) {
+      for (const u of parsed.onboardedUids) {
+        if (typeof u === 'string' && u) onboardedUids.add(u);
+      }
+    }
+    if (Array.isArray(parsed.processedStripeEventIds)) {
+      for (const id of parsed.processedStripeEventIds) {
+        if (typeof id === 'string' && id) processedStripeEventIds.add(id);
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load persisted ReplyFlow state:', err);
+  }
+}
+
+function persistStateNow() {
+  try {
+    fs.mkdirSync(REPLYFLOW_STATE_DIR, { recursive: true, mode: 0o700 });
+    const snapshot: PersistedServerState = {
+      version: 1,
+      savedAtMs: Date.now(),
+      optedOutPhones: Array.from(optedOutPhones),
+      twilioRoutesByPhone: Array.from(twilioRoutesByPhone.entries()),
+      twilioPhoneOwnerSid: Array.from(twilioPhoneOwnerSid.entries()),
+      twilioPhoneOwnerBySid: Array.from(twilioPhoneOwnerBySid.entries()),
+      twilioSmsSessionStates: Array.from(twilioSmsSessionStates.entries()).slice(-500),
+      liveDripQueue: Array.from(liveDripQueue.entries()),
+      subscriptionLedger: Array.from(subscriptionLedger.entries()),
+      canceledLedgerByUid: Array.from(canceledLedgerByUid.entries()),
+      minTokenVersionByUid: Array.from(minTokenVersionByUid.entries()),
+      adminPreviewOverrideUids: Array.from(adminPreviewOverrideUids),
+      stripeCustomerByUid: Array.from(stripeCustomerByUid.entries()),
+      stripeUidByCustomer: Array.from(stripeUidByCustomer.entries()),
+      onboardedUids: Array.from(onboardedUids),
+      processedStripeEventIds: Array.from(processedStripeEventIds).slice(-1000),
+    };
+    const tmpFile = `${REPLYFLOW_STATE_FILE}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpFile, JSON.stringify(snapshot), { mode: 0o600 });
+    fs.renameSync(tmpFile, REPLYFLOW_STATE_FILE);
+  } catch (err) {
+    console.error('Failed to persist ReplyFlow state:', err);
+  }
+}
+
+function assertPhoneOwnership(
+  phoneNumber: string,
+  uid: string
+): { ok: true } | { ok: false; error: string } {
+  const existing = phoneNumber ? twilioRoutesByPhone.get(phoneNumber) : undefined;
+  if (existing?.uid && existing.uid !== uid) {
+    return { ok: false, error: 'This phone number is already assigned to another account.' };
+  }
+  return { ok: true };
+}
+
+function assertPhoneSidOwnership(
+  phoneSid: string,
+  uid: string
+): { ok: true } | { ok: false; error: string } {
+  const ownerUid = phoneSid ? twilioPhoneOwnerBySid.get(phoneSid) : undefined;
+  if (ownerUid && ownerUid !== uid) {
+    return { ok: false, error: 'This Twilio phone number SID is already assigned to another account.' };
+  }
+  return { ok: true };
+}
+
+loadPersistedState();
 
 function getDripDelayMs(
   preset: 'test_fast' | 'production' | undefined,
@@ -1803,11 +2150,14 @@ function isRealDeliverablePhone(phone: string): boolean {
 function cancelDripsForPhone(toPhone: string) {
   const target = normalizeE164(toPhone);
   if (!target) return;
+  let removed = false;
   for (const [k, entry] of liveDripQueue.entries()) {
     if (entry.toPhone === target) {
       liveDripQueue.delete(k);
+      removed = true;
     }
   }
+  if (removed) persistStateNow();
 }
 
 function extractSuggestedSlot(text: string): string | undefined {
@@ -1913,7 +2263,7 @@ function normalizeE164(raw: string | undefined | null): string {
 }
 
 function getPublicBaseUrl(req: express.Request): string {
-  const envUrl = process.env.APP_URL?.trim();
+  const envUrl = cleanSecretValue(process.env.APP_URL);
   if (envUrl && envUrl.startsWith('https://')) {
     return envUrl.replace(/\/+$/, '');
   }
@@ -1971,7 +2321,7 @@ function verifyTwilioWebhookSignature(req: express.Request, authToken: string): 
       : req.protocol || 'https';
 
   const candidates = new Set<string>();
-  const envUrl = process.env.APP_URL?.trim()?.replace(/\/+$/, '');
+  const envUrl = cleanSecretValue(process.env.APP_URL).replace(/\/+$/, '');
   if (envUrl) candidates.add(`${envUrl}${req.originalUrl}`);
   if (host) {
     candidates.add(`${proto}://${host}${req.originalUrl}`);
@@ -2314,6 +2664,19 @@ app.post('/api/twilio/numbers/attach', async (req, res) => {
     return;
   }
 
+  const phoneOwn = assertPhoneOwnership(phoneNumber, gate.authUser.uid);
+  if (!phoneOwn.ok) {
+    res.status(403).json({ error: phoneOwn.error });
+    return;
+  }
+  if (/^PN[a-fA-F0-9]{32}$/.test(phoneSid)) {
+    const sidOwn = assertPhoneSidOwnership(phoneSid, gate.authUser.uid);
+    if (!sidOwn.ok) {
+      res.status(403).json({ error: sidOwn.error });
+      return;
+    }
+  }
+
   let ownerAccountSid = (body?.ownerAccountSid || '').trim() || twilioPhoneOwnerSid.get(phoneNumber) || creds.accountSid;
   let lookupWarning: string | null = null;
 
@@ -2382,6 +2745,9 @@ app.post('/api/twilio/numbers/attach', async (req, res) => {
   }
 
   twilioPhoneOwnerSid.set(phoneNumber, ownerAccountSid);
+  if (/^PN[a-fA-F0-9]{32}$/.test(phoneSid)) {
+    twilioPhoneOwnerBySid.set(phoneSid, gate.authUser.uid);
+  }
   twilioRoutesByPhone.set(phoneNumber, {
     uid: gate.authUser.uid,
     businessId: String(body?.businessId || ''),
@@ -2392,6 +2758,7 @@ app.post('/api/twilio/numbers/attach', async (req, res) => {
     servicesSummary: String(body?.servicesSummary || '').slice(0, 400),
     ownerAccountSid,
   });
+  persistStateNow();
 
   res.json({
     phoneNumber,
@@ -2481,6 +2848,7 @@ app.post('/api/twilio/numbers/provision', async (req, res) => {
   }
 
   const provisionedNumber = normalizeE164(purchased.data.phone_number || phoneNumber);
+  twilioPhoneOwnerBySid.set(purchased.data.sid, gate.authUser.uid);
   twilioRoutesByPhone.set(provisionedNumber, {
     uid: gate.authUser.uid,
     businessId: String(body?.businessId || ''),
@@ -2490,6 +2858,7 @@ app.post('/api/twilio/numbers/provision', async (req, res) => {
     hoursLabel: String(body?.hoursLabel || '').slice(0, 200),
     servicesSummary: String(body?.servicesSummary || '').slice(0, 400),
   });
+  persistStateNow();
 
   res.json({
     phoneNumber: provisionedNumber,
@@ -2532,6 +2901,18 @@ app.post('/api/twilio/numbers/sync-webhooks', async (req, res) => {
   }
 
   const normalizedPhone = normalizeE164(body?.phoneNumber);
+  const sidOwn = assertPhoneSidOwnership(phoneSid, gate.authUser.uid);
+  if (!sidOwn.ok) {
+    res.status(403).json({ error: sidOwn.error });
+    return;
+  }
+  if (normalizedPhone) {
+    const phoneOwn = assertPhoneOwnership(normalizedPhone, gate.authUser.uid);
+    if (!phoneOwn.ok) {
+      res.status(403).json({ error: phoneOwn.error });
+      return;
+    }
+  }
   const ownerAccountSid =
     (normalizedPhone && twilioPhoneOwnerSid.get(normalizedPhone)) || creds.accountSid;
   const baseUrl = getPublicBaseUrl(req);
@@ -2572,6 +2953,7 @@ app.post('/api/twilio/numbers/sync-webhooks', async (req, res) => {
     );
   }
 
+  twilioPhoneOwnerBySid.set(phoneSid, gate.authUser.uid);
   if (normalizedPhone) {
     twilioRoutesByPhone.set(normalizedPhone, {
       uid: gate.authUser.uid,
@@ -2584,6 +2966,7 @@ app.post('/api/twilio/numbers/sync-webhooks', async (req, res) => {
       ownerAccountSid,
     });
   }
+  persistStateNow();
 
   res.json({
     ok: true,
@@ -2617,6 +3000,11 @@ app.post('/api/twilio/routing-sync', async (req, res) => {
   }
 
   const prev = twilioRoutesByPhone.get(normalizedPhone);
+  const phoneOwn = assertPhoneOwnership(normalizedPhone, gate.authUser.uid);
+  if (!phoneOwn.ok) {
+    res.status(403).json({ error: phoneOwn.error });
+    return;
+  }
   twilioRoutesByPhone.set(normalizedPhone, {
     uid: gate.authUser.uid,
     businessId: String(body?.businessId || prev?.businessId || ''),
@@ -2643,6 +3031,7 @@ app.post('/api/twilio/routing-sync', async (req, res) => {
         ? body.dripPreset
         : prev?.dripPreset || 'production',
   });
+  persistStateNow();
 
   res.json({ ok: true, synced: true, phoneNumber: normalizedPhone });
 });
@@ -2674,6 +3063,13 @@ app.post('/api/twilio/drips/sync', async (req, res) => {
 
   const businessId = String(body?.businessId || '');
   const fromPhone = normalizeE164(body?.fromPhone) || normalizeE164(process.env.TWILIO_PHONE_NUMBER);
+  if (fromPhone) {
+    const phoneOwn = assertPhoneOwnership(fromPhone, gate.authUser.uid);
+    if (!phoneOwn.ok) {
+      res.status(403).json({ error: phoneOwn.error });
+      return;
+    }
+  }
   const preset: 'test_fast' | 'production' =
     body?.dripPreset === 'test_fast' ? 'test_fast' : 'production';
   const useTrialTemplates = body?.useTrialTemplates !== false;
@@ -2743,6 +3139,7 @@ app.post('/api/twilio/drips/sync', async (req, res) => {
       liveDripQueue.delete(k);
     }
   }
+  persistStateNow();
 
   const mine = Array.from(liveDripQueue.values())
     .filter((e) => e.ownerId === gate.authUser.uid && (!businessId || e.businessId === businessId))
@@ -3065,6 +3462,14 @@ app.post('/api/twilio/sms/send', async (req, res) => {
     return;
   }
 
+  if (fromNumber) {
+    const phoneOwn = assertPhoneOwnership(fromNumber, gate.authUser.uid);
+    if (!phoneOwn.ok) {
+      res.status(403).json({ error: phoneOwn.error });
+      return;
+    }
+  }
+
   if (optedOutPhones.has(toNumber)) {
     res.status(409).json({
       error: `Recipient ${toNumber} is on the TCPA STOP suppression list. Outbound SMS blocked.`,
@@ -3239,6 +3644,7 @@ app.post('/api/twilio/webhook/voice', async (req, res) => {
           dripTemplate: resolveValidTrialTemplate(route.dripTemplate, 'sms_event_notifications'),
           dripPreset,
         });
+        persistStateNow();
       }
     }
   }
@@ -3301,24 +3707,55 @@ app.post('/api/twilio/webhook/sms', async (req, res) => {
     cancelDripsForPhone(fromPhone);
   }
 
-  if (
-    normalizedCmd === 'STOP' ||
-    normalizedCmd === 'STOPALL' ||
-    normalizedCmd === 'UNSUBSCRIBE' ||
-    normalizedCmd === 'CANCEL' ||
-    normalizedCmd === 'END' ||
-    normalizedCmd === 'QUIT' ||
-    normalizedCmd === 'REVOKE'
-  ) {
-    if (fromPhone) optedOutPhones.add(fromPhone);
-    kind = 'opt_out';
-    replyText = `You have been unsubscribed from ${businessName} SMS updates and will not receive further messages. Reply START to opt back in.`;
-  } else if (normalizedCmd === 'START' || normalizedCmd === 'UNSTOP') {
-    if (fromPhone) optedOutPhones.delete(fromPhone);
+  if (normalizedCmd === 'START' || normalizedCmd === 'UNSTOP') {
+    if (fromPhone) {
+      optedOutPhones.delete(fromPhone);
+      const sessionKey = `${toPhone}::${fromPhone}`;
+      const existing = twilioSmsSessionStates.get(sessionKey);
+      if (existing) {
+        twilioSmsSessionStates.set(sessionKey, { ...existing, optedOut: false });
+      }
+      persistStateNow();
+    }
     kind = 'opt_in';
     replyText = `Welcome back! You have re-subscribed to ${businessName} front-desk texts. How can we help today? Reply STOP to opt out.`;
   } else if (normalizedCmd === 'HELP' || normalizedCmd === 'INFO') {
     replyText = `${businessName} front-desk text line (${personaName}). Msg & data rates may apply. Reply STOP anytime to opt out.`;
+  } else if (isOptOutMessage(inboundBody)) {
+    if (fromPhone) {
+      optedOutPhones.add(fromPhone);
+      const sessionKey = `${toPhone}::${fromPhone}`;
+      const existing = twilioSmsSessionStates.get(sessionKey);
+      if (existing) {
+        twilioSmsSessionStates.set(sessionKey, { ...existing, optedOut: true });
+      }
+      persistStateNow();
+    }
+    kind = 'opt_out';
+    replyText = `You have been unsubscribed from ${businessName} SMS updates and will not receive further messages. Reply START to opt back in.`;
+  } else if (
+    fromPhone &&
+    (optedOutPhones.has(fromPhone) || twilioSmsSessionStates.get(`${toPhone}::${fromPhone}`)?.optedOut)
+  ) {
+    // Hard TCPA suppression: do not call AI or send any reply to opted-out phones
+    optedOutPhones.add(fromPhone);
+    persistStateNow();
+    if (route?.uid) {
+      recordTwilioEvent(route.uid, {
+        id: `tw-sms-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        kind: 'opt_out',
+        from: fromPhone,
+        to: toPhone || String(params.To || ''),
+        body: inboundBody,
+        replySent: 'Suppressed (recipient previously opted out)',
+        twilioSid: messageSid,
+        businessId: route.businessId || undefined,
+        businessName,
+        createdAtMs: Date.now(),
+      });
+    }
+    res.status(200).type('text/xml').send(`<?xml version="1.0" encoding="UTF-8"?><Response></Response>`);
+    return;
   } else {
     const routeIndustry = route?.industry || 'auto';
     const basePreset = INDUSTRY_PRESETS[routeIndustry];
@@ -3364,11 +3801,17 @@ app.post('/api/twilio/webhook/sms', async (req, res) => {
     const compliance = checkHardCompliance(inboundBody, businessName, routeIndustry, nextState, effectiveConfig);
     if (compliance) {
       replyText = compliance.reply;
+      if (compliance.optedOut && fromPhone) {
+        optedOutPhones.add(fromPhone);
+        kind = 'opt_out';
+      }
       twilioSmsSessionStates.set(sessionKey, {
         ...nextState,
+        ...(typeof compliance.optedOut === 'boolean' ? { optedOut: compliance.optedOut } : {}),
         lastBotReply: replyText,
         messages: [...nextState.messages, { sender: personaName, text: replyText }],
       });
+      persistStateNow();
     } else {
       const rulePreview = buildOfflineSafetyNetReply(
         inboundBody,
@@ -3377,34 +3820,85 @@ app.post('/api/twilio/webhook/sms', async (req, res) => {
         false,
         nextState
       );
-      if (rulePreview.patch.secured || /\b(book|confirm|works for me|lock me in|see you)\b/i.test(inboundBody)) {
-        bookingDetected = Boolean(
-          rulePreview.patch.secured || extractSuggestedSlot(inboundBody)
-        );
-        suggestedSlot =
-          rulePreview.patch.timePref || extractSuggestedSlot(inboundBody) || prevState.timePref || undefined;
-      }
+      bookingDetected = Boolean(rulePreview.patch.secured);
+      suggestedSlot = bookingDetected
+        ? rulePreview.patch.timePref || extractSuggestedSlot(inboundBody) || prevState.timePref || undefined
+        : rulePreview.patch.timePref || undefined;
 
+      let aiPatch: Partial<SimState> | null = null;
       const ai = getGeminiClient();
       if (ai) {
         try {
+          const { systemInstruction, promptInput } = buildFrontDeskPrompt({
+            persona: personaName,
+            businessName,
+            afterHoursMode: false,
+            address: effectiveConfig.address,
+            phone: effectiveConfig.phone || toPhone || 'On file',
+            website: effectiveConfig.website || 'Not listed',
+            hoursLabel: effectiveConfig.hoursLabel,
+            slots: effectiveConfig.openSlotsSample,
+            brain: effectiveConfig.brain,
+            currentState: {
+              issue: nextState.issue,
+              detail: nextState.detail,
+              timePref: nextState.timePref,
+              callbackPhone: nextState.callbackPhone,
+            },
+            threadHistory: prevState.messages,
+            userText: inboundBody,
+            resolvedDateHint: computeBasicDateHint(inboundBody),
+          });
           const aiRes = await ai.interactions.create({
             model: 'gemini-4-hydrogen',
-            system_instruction: `You are ${personaName}, a warm, concise SMS front-desk teammate at ${businessName}. Hours: ${
-              effectiveConfig.hoursLabel
-            }. Services: ${
-              effectiveConfig.brain.services
-            }. Reply in 1-2 short natural SMS sentences. Never use em-dashes.`,
-            input: `Inbound customer SMS from ${fromPhone}: ${inboundBody}`,
+            system_instruction: systemInstruction,
+            input: promptInput,
             store: false,
             generation_config: { thinking_level: 'low' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: FRONTDESK_RESPONSE_SCHEMA,
+            },
           });
-          const textOut = aiRes.output_text?.trim();
-          if (textOut) {
-            replyText = textOut.replace(/—|--/g, ', ').replace(/\s{2,}/g, ' ').trim();
-            if (/\b(booked|confirmed|locked in|on the schedule|see you)\b/i.test(replyText)) {
-              bookingDetected = true;
-              suggestedSlot = suggestedSlot || extractSuggestedSlot(replyText);
+          const rawOut = aiRes.output_text?.trim();
+          if (rawOut) {
+            const parsed = JSON.parse(rawOut) as {
+              reply?: string;
+              customerName?: string;
+              issue?: string;
+              vehicleOrDetail?: string;
+              timePreference?: string;
+              callbackPhone?: string;
+              routingDestination?: string;
+              urgencyLevel?: string;
+              policyMatched?: string;
+              intakeNote?: string;
+              hotLead?: boolean;
+              escalateToHuman?: boolean;
+              slotSecured?: boolean;
+            };
+            if (parsed.reply?.trim()) {
+              replyText = parsed.reply.replace(/—|--/g, ', ').replace(/\s{2,}/g, ' ').trim();
+              bookingDetected = Boolean(parsed.slotSecured);
+              suggestedSlot = parsed.timePreference || suggestedSlot || (bookingDetected ? extractSuggestedSlot(replyText) : undefined);
+              aiPatch = {
+                customerName: parsed.customerName || nextState.customerName,
+                issue: parsed.issue || nextState.issue,
+                detail: parsed.vehicleOrDetail || nextState.detail,
+                timePref: parsed.timePreference || nextState.timePref,
+                callbackPhone: parsed.callbackPhone || nextState.callbackPhone,
+                routingDestination: parsed.routingDestination || nextState.routingDestination,
+                urgencyLevel: parsed.urgencyLevel === 'Critical Safety' || parsed.urgencyLevel === 'Priority' || parsed.urgencyLevel === 'Standard'
+                  ? parsed.urgencyLevel
+                  : nextState.urgencyLevel,
+                policyMatched: parsed.policyMatched || nextState.policyMatched,
+                hotLead: nextState.hotLead || Boolean(parsed.hotLead),
+                escalated: nextState.escalated || Boolean(parsed.escalateToHuman),
+                documentedNotes: parsed.intakeNote
+                  ? [...nextState.documentedNotes.slice(-7), parsed.intakeNote]
+                  : nextState.documentedNotes,
+              };
             }
           }
         } catch {
@@ -3424,12 +3918,14 @@ app.post('/api/twilio/webhook/sms', async (req, res) => {
       } else {
         twilioSmsSessionStates.set(sessionKey, {
           ...nextState,
-          timePref: suggestedSlot || nextState.timePref,
+          ...(aiPatch || {}),
+          timePref: suggestedSlot || aiPatch?.timePref || nextState.timePref,
           secured: prevState.secured || bookingDetected,
           lastBotReply: replyText,
           messages: [...nextState.messages, { sender: personaName, text: replyText }],
         });
       }
+      persistStateNow();
     }
   }
 
@@ -3463,10 +3959,12 @@ async function processDueLiveDrips() {
   const creds = getTwilioCredentials();
   if (!creds) return;
   const now = Date.now();
+  let mutated = false;
   for (const [key, entry] of Array.from(liveDripQueue.entries())) {
     if (entry.nextRunAtMs > now) continue;
     if (optedOutPhones.has(entry.toPhone)) {
       liveDripQueue.delete(key);
+      mutated = true;
       continue;
     }
 
@@ -3524,10 +4022,13 @@ async function processDueLiveDrips() {
       } else {
         liveDripQueue.delete(key);
       }
+      mutated = true;
     } catch {
       liveDripQueue.delete(key);
+      mutated = true;
     }
   }
+  if (mutated) persistStateNow();
 }
 
 let liveDripTimer: ReturnType<typeof setInterval> | null = null;
@@ -3546,7 +4047,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = fs.existsSync(path.resolve(__dirname, 'index.html'))
+      ? __dirname
+      : path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
@@ -3554,7 +4057,23 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
+    const aiReady = Boolean(getGeminiClient());
+    const twilioCreds = getTwilioCredentials();
+    const stripeCfg = getStripeConfig();
+    const appUrlClean = cleanSecretValue(process.env.APP_URL);
     console.log(`ReplyFlow server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Env files loaded: ${loadedEnvFiles.length ? loadedEnvFiles.join(', ') : 'none (using process env)'} | ` +
+        `AI: ${aiReady ? 'yes' : 'no'} | ` +
+        `Twilio: ${twilioCreds ? `yes (${twilioCreds.authMode})` : 'no'} | ` +
+        `Stripe: ${stripeCfg ? `yes (${stripeCfg.mode}, webhook: ${stripeCfg.webhookSecret ? 'yes' : 'no'})` : 'no'} | ` +
+        `APP_URL: ${appUrlClean && appUrlClean !== 'MY_APP_URL' ? appUrlClean : 'unset (using request host)'}`
+    );
+    if (accidentalEnvTxtPath) {
+      console.warn(
+        `Warning: Found "${path.basename(accidentalEnvTxtPath)}" — rename it to ".env" so Node loads your keys.`
+      );
+    }
   });
 }
 

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Lock, PhoneCall, PhoneOff, Radio, RefreshCw, RotateCcw, Search, Sparkles } from 'lucide-react';
+import { Download, Lock, PhoneCall, PhoneOff, Radio, RefreshCw, RotateCcw, Search, Sparkles } from 'lucide-react';
 import { DripSchedulePreset, Lead, PaidTier } from '../types';
+import { exportLeadsSummaryCsv } from '../utils/exportCsv';
 import { formatTimerLabel, isDemo555Phone } from '../utils/frontDeskEngine';
 
 type PipelineFilter = 'all' | 'silent' | 'hot' | 'human' | 'secured';
@@ -15,6 +16,8 @@ interface CommandCenterProps {
   liveDripStatus?: { queuedCount: number; nextRunAtMs: number | null };
   useTrialTemplates?: boolean;
   dripPreset?: DripSchedulePreset;
+  businessName?: string;
+  onNotify?: (message: string) => void;
   onSimulateNonSmsCall: () => void;
   onSimulateRepeatCall: (leadId: string) => void;
   onAdvanceSilentDrips: () => void;
@@ -33,6 +36,8 @@ export function CommandCenter({
   liveDripStatus,
   useTrialTemplates,
   dripPreset,
+  businessName,
+  onNotify,
   onSimulateNonSmsCall,
   onSimulateRepeatCall,
   onAdvanceSilentDrips,
@@ -191,6 +196,19 @@ export function CommandCenter({
               <Sparkles className="w-3.5 h-3.5" />
             )}
             {allowQuoteRevival ? 'Revive Quotes' : 'Revive Quotes · Growth'}
+          </button>
+
+          <button
+            type="button"
+            disabled={filteredLeads.length === 0}
+            onClick={() => {
+              const count = exportLeadsSummaryCsv(filteredLeads, businessName || 'replyflow');
+              onNotify?.(`Exported ${count} lead${count === 1 ? '' : 's'} to CSV`);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-950 hover:bg-slate-800 disabled:opacity-40 text-slate-200 border border-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export CSV
           </button>
         </div>
 

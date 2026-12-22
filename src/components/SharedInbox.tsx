@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   Calendar,
+  Download,
   ExternalLink,
   Link2,
   Lock,
   MessageSquarePlus,
+  Plus,
+  RotateCcw,
   Search,
   Send,
   Trash2,
@@ -14,7 +17,14 @@ import {
 } from 'lucide-react';
 import { TWILIO_TRIAL_SMS_TEMPLATES } from '../data/presets';
 import { CrmProvider, Lead, PaidTier } from '../types';
+import { exportTranscriptCsv } from '../utils/exportCsv';
 import { formatTimerLabel, isDemo555Phone } from '../utils/frontDeskEngine';
+
+interface QuickReplyItem {
+  id: string;
+  label: string;
+  text: string;
+}
 
 type InboxFilter = 'all' | 'live' | 'demo' | 'needs_staff' | 'opted_out';
 
@@ -25,12 +35,14 @@ interface SharedInboxProps {
   crmProvider: CrmProvider;
   twilioPhone?: string;
   tenDlcStatus?: string;
+  businessKey?: string;
   businessName?: string;
   hoursLabel?: string;
   address?: string;
   isPreviewMode: boolean;
   allowCrmPush: boolean;
   allowCalendarSync: boolean;
+  onNotify?: (message: string) => void;
   onSelectThread: (leadId: string) => void;
   onToggleHumanControl: (leadId: string, handoffNote: string) => void;
   onChangeAutoResume: (minutes: number) => void;
@@ -76,12 +88,14 @@ export function SharedInbox({
   crmProvider,
   twilioPhone,
   tenDlcStatus,
+  businessKey,
   businessName,
   hoursLabel,
   address,
   isPreviewMode,
   allowCrmPush,
   allowCalendarSync,
+  onNotify,
   onSelectThread,
   onToggleHumanControl,
   onChangeAutoResume,
@@ -171,29 +185,94 @@ export function SharedInbox({
 
   const isSample555Phone = activeLead ? isDemo555Phone(activeLead.phone) : false;
 
-  const quickReplies = useMemo(
+  const defaultQuickReplies = useMemo<QuickReplyItem[]>(
     () => [
       {
+        id: 'default-hours',
         label: 'Hours & Address',
         text: `Hi! ${businessName || 'Our team'} is located at ${
           address || 'our main office'
         }. Hours: ${hoursLabel || 'Mon-Fri 8 AM - 5 PM'}. Let us know how we can help!`,
       },
       {
+        id: 'default-tomorrow',
         label: 'Confirm Tomorrow 10 AM',
         text: 'We have tomorrow at 10:00 AM open for you. Reply YES to lock that window in!',
       },
       {
+        id: 'default-estimate',
         label: 'Estimate Follow-Up',
         text: 'Just checking in on your estimate. Happy to answer any questions or get you on the schedule whenever you are ready.',
       },
       {
+        id: 'default-call',
         label: 'Please Call Us',
         text: 'For the quickest update on your request, feel free to give our front desk a quick call whenever you have a moment.',
       },
     ],
     [businessName, address, hoursLabel]
   );
+
+  const storageKey = `replyflow_quick_replies_v1_${businessKey || 'default'}`;
+  const [customQuickReplies, setCustomQuickReplies] = useState<QuickReplyItem[] | null>(null);
+  const [showTemplateEditor, setShowTemplateEditor] = useState(false);
+  const [newTplLabel, setNewTplLabel] = useState('');
+  const [newTplText, setNewTplText] = useState('');
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as QuickReplyItem[];
+        if (Array.isArray(parsed)) {
+          setCustomQuickReplies(parsed);
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+    setCustomQuickReplies(null);
+  }, [storageKey]);
+
+  const quickReplies = customQuickReplies ?? defaultQuickReplies;
+
+  const saveQuickReplies = (next: QuickReplyItem[] | null) => {
+    setCustomQuickReplies(next);
+    try {
+      if (next === null) {
+        localStorage.removeItem(storageKey);
+      } else {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      }
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  const handleAddQuickReply = () => {
+    const label = newTplLabel.trim();
+    const text = newTplText.trim();
+    if (!label || !text) return;
+    const next: QuickReplyItem[] = [
+      ...quickReplies,
+      { id: `qr-${Date.now()}`, label: label.slice(0, 40), text: text.slice(0, 500) },
+    ];
+    saveQuickReplies(next);
+    setNewTplLabel('');
+    setNewTplText('');
+    onNotify?.(`Saved quick-reply template "${label}" for ${businessName || 'this business'}`);
+  };
+
+  const handleRemoveQuickReply = (id: string) => {
+    const next = quickReplies.filter((item) => item.id !== id);
+    saveQuickReplies(next);
+  };
+
+  const handleResetQuickReplies = () => {
+    saveQuickReplies(null);
+    onNotify?.('Reset quick-reply templates to defaults');
+  };
 
   const handleStaffSend = () => {
     if (isPreviewMode) {
@@ -296,19 +375,39 @@ export function SharedInbox({
                 {filteredLeads.length} shown · {counts.live} live · {counts.demo} demo
               </p>
             </div>
-            {onStartNewSmsThread && (
-              <button
-                type="button"
-                onClick={() => {
-                  setNewSmsError(null);
-                  setShowNewSmsForm((prev) => !prev);
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {showNewSmsForm ? <X className="w-3.5 h-3.5" /> : <MessageSquarePlus className="w-3.5 h-3.5" />}
-                {showNewSmsForm ? 'Close' : '+ New SMS'}
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {filteredLeads.length > 0 && (
+                <button
+                  type="button"
+                  title="Export filtered conversations to CSV"
+                  onClick={() => {
+                    const count = exportTranscriptCsv(
+                      filteredLeads,
+                      businessName || 'replyflow',
+                      'inbox-transcripts'
+                    );
+                    onNotify?.(`Exported ${count} messages to CSV`);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CSV
+                </button>
+              )}
+              {onStartNewSmsThread && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewSmsError(null);
+                    setShowNewSmsForm((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {showNewSmsForm ? <X className="w-3.5 h-3.5" /> : <MessageSquarePlus className="w-3.5 h-3.5" />}
+                  {showNewSmsForm ? 'Close' : '+ New SMS'}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="relative">
@@ -619,6 +718,23 @@ export function SharedInbox({
                     </button>
                   ) : null}
 
+                  <button
+                    type="button"
+                    title="Export this thread transcript to CSV"
+                    onClick={() => {
+                      const count = exportTranscriptCsv(
+                        [activeLead],
+                        businessName || 'replyflow',
+                        activeLead.name
+                      );
+                      onNotify?.(`Exported ${count} messages from ${activeLead.name} to CSV`);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export CSV
+                  </button>
+
                   {onDeleteLead && (
                     <button
                       type="button"
@@ -791,19 +907,87 @@ export function SharedInbox({
                 />
               </div>
 
-              {/* Quick-Reply Templates */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-slate-500 mr-1">Quick Replies:</span>
-                {quickReplies.map((qr) => (
+              {/* Quick-Reply Templates (Per-Business Customizable) */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 mr-1">Quick Replies:</span>
+                  {quickReplies.map((qr) => (
+                    <span key={qr.id} className="inline-flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => setStaffReply(qr.text)}
+                        className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors cursor-pointer"
+                      >
+                        {qr.label}
+                      </button>
+                      {showTemplateEditor && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${qr.label}`}
+                          onClick={() => handleRemoveQuickReply(qr.id)}
+                          className="ml-0.5 p-1 text-rose-400 hover:text-rose-200 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
                   <button
-                    key={qr.label}
                     type="button"
-                    onClick={() => setStaffReply(qr.text)}
-                    className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors cursor-pointer"
+                    onClick={() => setShowTemplateEditor((prev) => !prev)}
+                    className="px-2 py-1 text-[11px] font-medium text-indigo-300 hover:text-indigo-200 underline underline-offset-2 cursor-pointer ml-1"
                   >
-                    {qr.label}
+                    {showTemplateEditor ? 'Done editing' : 'Customize'}
                   </button>
-                ))}
+                </div>
+
+                {showTemplateEditor && (
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg p-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-white">
+                        Custom quick replies for {businessName || 'this business'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleResetQuickReplies}
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Reset defaults
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        type="text"
+                        value={newTplLabel}
+                        onChange={(e) => setNewTplLabel(e.target.value)}
+                        placeholder="Button label (e.g. Towing Info)"
+                        maxLength={40}
+                        className="sm:col-span-4 bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+                      />
+                      <input
+                        type="text"
+                        value={newTplText}
+                        onChange={(e) => setNewTplText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleAddQuickReply();
+                        }}
+                        placeholder="Message text inserted when clicked..."
+                        maxLength={500}
+                        className="sm:col-span-6 bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newTplLabel.trim() || !newTplText.trim()}
+                        onClick={handleAddQuickReply}
+                        className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {twilioPhone && activeLead && (
